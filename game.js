@@ -20,8 +20,8 @@ let inWorld = false;
 
 const keys = {};
 const joystick = { x: 0, y: 0 };
-let rotation = 0;
 
+let rotation = 0;
 let cameraYaw = 0;
 let cameraPitch = 0.35;
 
@@ -211,6 +211,7 @@ function createCity() {
     new THREE.PlaneGeometry(300, 300),
     material(0x65a65a)
   );
+
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -0.1;
   scene.add(ground);
@@ -243,14 +244,8 @@ function createCity() {
       colors[i % colors.length]
     );
 
-    box(
-      building,
-      0, 0.5, 0,
-      0.2, 0.2, 0.2,
-      0xffffff
-    );
+    box(building, 0, 0.5, 0, 0.2, 0.2, 0.2, 0xffffff);
 
-    // Jendela
     for (let floor = 1; floor < height / 3; floor++) {
       for (let w = -1; w <= 1; w++) {
         box(
@@ -287,35 +282,29 @@ function createCharacter(color = 0xffad54) {
   const group = new THREE.Group();
 
   const skin = material(0xffc28d);
-  const shirt = material(color);
-  const pants = material(0x263d62);
-  const shoes = material(0x252525);
 
-  // Kepala
   const head = new THREE.Mesh(
     new THREE.SphereGeometry(0.32, 12, 10),
     skin
   );
+
   head.position.y = 1.75;
   group.add(head);
 
-  // Rambut
   const hair = new THREE.Mesh(
     new THREE.SphereGeometry(0.33, 10, 8),
     material(0x29211d)
   );
+
   hair.position.set(0, 1.94, 0);
   hair.scale.y = 0.55;
   group.add(hair);
 
-  // Badan
   box(group, 0, 1.15, 0, 0.75, 0.85, 0.4, color);
 
-  // Kaki
   const leftLeg = box(group, -0.2, 0.48, 0, 0.25, 0.65, 0.28, 0x263d62);
   const rightLeg = box(group, 0.2, 0.48, 0, 0.25, 0.65, 0.28, 0x263d62);
 
-  // Tangan
   const leftArm = box(group, -0.5, 1.15, 0, 0.22, 0.7, 0.25, color);
   const rightArm = box(group, 0.5, 1.15, 0, 0.22, 0.7, 0.25, color);
 
@@ -329,6 +318,78 @@ function createCharacter(color = 0xffad54) {
   };
 }
 
+function setupCameraControls() {
+  renderer.domElement.style.touchAction = "none";
+
+  renderer.domElement.addEventListener("pointerdown", e => {
+    if (cameraPointer !== null) return;
+
+    cameraPointer = e.pointerId;
+    lastPointerX = e.clientX;
+    lastPointerY = e.clientY;
+
+    renderer.domElement.setPointerCapture(e.pointerId);
+  });
+
+  renderer.domElement.addEventListener("pointermove", e => {
+    if (e.pointerId !== cameraPointer) return;
+
+    const dx = e.clientX - lastPointerX;
+    const dy = e.clientY - lastPointerY;
+
+    cameraYaw -= dx * 0.006;
+
+    cameraPitch = THREE.MathUtils.clamp(
+      cameraPitch + dy * 0.004,
+      0.12,
+      1.1
+    );
+
+    lastPointerX = e.clientX;
+    lastPointerY = e.clientY;
+  });
+
+  function stopCameraDrag(e) {
+    if (e.pointerId === cameraPointer) {
+      cameraPointer = null;
+    }
+  }
+
+  renderer.domElement.addEventListener("pointerup", stopCameraDrag);
+  renderer.domElement.addEventListener("pointercancel", stopCameraDrag);
+}
+
+function createJumpButton() {
+  if ($("jumpButton")) return;
+
+  const jumpButton = document.createElement("button");
+  jumpButton.id = "jumpButton";
+  jumpButton.textContent = "LOMPAT";
+
+  Object.assign(jumpButton.style, {
+    position: "absolute",
+    right: "125px",
+    bottom: "30px",
+    width: "75px",
+    height: "75px",
+    borderRadius: "50%",
+    background: "#279bdf",
+    color: "white",
+    border: "2px solid white",
+    zIndex: "10",
+    fontSize: "11px",
+    fontWeight: "bold",
+    touchAction: "none"
+  });
+
+  game.appendChild(jumpButton);
+
+  jumpButton.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    jumpRequested = true;
+  });
+}
+
 function startWorld() {
   if (inWorld) return;
 
@@ -336,6 +397,7 @@ function startWorld() {
   showScreen(game);
 
   scene = new THREE.Scene();
+
   camera = new THREE.PerspectiveCamera(
     65,
     window.innerWidth / window.innerHeight,
@@ -353,6 +415,9 @@ function startWorld() {
 
   game.appendChild(renderer.domElement);
 
+  setupCameraControls();
+  createJumpButton();
+
   clock = new THREE.Clock();
 
   createCity();
@@ -361,6 +426,10 @@ function startWorld() {
   scene.add(me.group);
 
   me.group.position.set(0, 0, 5);
+
+  cameraYaw = 0;
+  cameraPitch = 0.35;
+  rotation = 0;
 
   camera.position.set(0, 5, 11);
 
@@ -384,6 +453,7 @@ function syncCharacters() {
     }
 
     const character = characters[id];
+
     character.group.position.set(
       Number(p.x) || 0,
       Number(p.y) || 0,
@@ -429,55 +499,86 @@ function animate() {
 
   const delta = Math.min(clock.getDelta(), 0.05);
 
-  const forward =
+  // Gerakan maju dan mundur
+  let forward =
     (keys["KeyW"] || keys["ArrowUp"] ? 1 : 0) -
     (keys["KeyS"] || keys["ArrowDown"] ? 1 : 0) -
     joystick.y;
 
-  const sideways =
+  // Gerakan kiri dan kanan
+  let sideways =
     (keys["KeyD"] || keys["ArrowRight"] ? 1 : 0) -
     (keys["KeyA"] || keys["ArrowLeft"] ? 1 : 0) +
     joystick.x;
 
-  const moving = Math.abs(forward) > 0.1 ||
-                 Math.abs(sideways) > 0.1;
+  const inputLength = Math.hypot(forward, sideways);
 
+  if (inputLength > 1) {
+    forward /= inputLength;
+    sideways /= inputLength;
+  }
+
+  const moving = inputLength > 0.1;
   const speed = running ? 9 : 5;
 
+  // Arah gerakan mengikuti kamera
+  const forwardX = -Math.sin(cameraYaw);
+  const forwardZ = -Math.cos(cameraYaw);
+
+  const rightX = Math.cos(cameraYaw);
+  const rightZ = -Math.sin(cameraYaw);
+
+  const moveX = rightX * sideways + forwardX * forward;
+  const moveZ = rightZ * sideways + forwardZ * forward;
+
   if (moving) {
-    rotation += sideways * delta * 2.5;
+    me.group.position.x += moveX * speed * delta;
+    me.group.position.z += moveZ * speed * delta;
+
+    rotation = Math.atan2(-moveX, -moveZ);
     me.group.rotation.y = rotation;
+  }
 
-    const direction = new THREE.Vector3(
-      -Math.sin(rotation),
-      0,
-      -Math.cos(rotation)
-    );
+  // Lompat
+  if (jumpRequested && grounded) {
+    verticalVelocity = 7;
+    grounded = false;
+  }
 
-    me.group.position.addScaledVector(
-      direction,
-      forward * speed * delta
-    );
+  jumpRequested = false;
+
+  verticalVelocity -= 18 * delta;
+  me.group.position.y += verticalVelocity * delta;
+
+  if (me.group.position.y <= 0) {
+    me.group.position.y = 0;
+    verticalVelocity = 0;
+    grounded = true;
   }
 
   animateCharacter(me, moving, delta);
 
-  const target = new THREE.Vector3(
-    me.group.position.x + Math.sin(rotation) * 7,
-    5,
-    me.group.position.z + Math.cos(rotation) * 7
+  // Kamera mengikuti karakter, tetapi bisa diputar sendiri
+  const distance = 8;
+
+  const cameraPosition = new THREE.Vector3(
+    me.group.position.x + Math.sin(cameraYaw) * distance,
+    me.group.position.y + 2 + cameraPitch * 5,
+    me.group.position.z + Math.cos(cameraYaw) * distance
   );
 
-  camera.position.lerp(target, 0.08);
+  camera.position.lerp(cameraPosition, 0.12);
 
-  const look = me.group.position.clone();
-  look.y += 1.2;
-  camera.lookAt(look);
+  const lookTarget = me.group.position.clone();
+  lookTarget.y += 1.3;
+
+  camera.lookAt(lookTarget);
 
   for (const character of Object.values(characters)) {
     animateCharacter(character, false, delta);
   }
 
+  // Kirim posisi ke pemain lain
   if (socket?.connected && Math.random() < 0.35) {
     socket.emit("worldUpdate", {
       x: me.group.position.x,
@@ -499,6 +600,10 @@ window.addEventListener("keydown", e => {
   if (e.code === "ShiftLeft" || e.code === "ShiftRight") {
     running = true;
   }
+
+  if (e.code === "Space") {
+    jumpRequested = true;
+  }
 });
 
 window.addEventListener("keyup", e => {
@@ -515,18 +620,26 @@ const knob = $("joystickKnob");
 
 let pointerId = null;
 
+joystickElement.style.touchAction = "none";
+
 joystickElement.addEventListener("pointerdown", e => {
+  e.preventDefault();
+
   pointerId = e.pointerId;
   joystickElement.setPointerCapture(pointerId);
+
   moveJoystick(e);
 });
 
 joystickElement.addEventListener("pointermove", e => {
-  if (e.pointerId === pointerId) moveJoystick(e);
+  if (e.pointerId === pointerId) {
+    moveJoystick(e);
+  }
 });
 
 function moveJoystick(e) {
   const rect = joystickElement.getBoundingClientRect();
+
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;
 
@@ -551,6 +664,7 @@ function resetJoystick() {
   pointerId = null;
   joystick.x = 0;
   joystick.y = 0;
+
   knob.style.left = "50%";
   knob.style.top = "50%";
 }
@@ -559,7 +673,9 @@ joystickElement.addEventListener("pointerup", resetJoystick);
 joystickElement.addEventListener("pointercancel", resetJoystick);
 joystickElement.addEventListener("lostpointercapture", resetJoystick);
 
-$("runButton").addEventListener("pointerdown", () => {
+// Tombol lari
+$("runButton").addEventListener("pointerdown", e => {
+  e.preventDefault();
   running = true;
 });
 
@@ -571,8 +687,14 @@ $("runButton").addEventListener("pointercancel", () => {
   running = false;
 });
 
+$("runButton").addEventListener("lostpointercapture", () => {
+  running = false;
+});
+
+// Keluar dari dunia
 $("exitButton").onclick = () => {
   inWorld = false;
+  running = false;
 
   if (renderer) {
     renderer.dispose();
@@ -587,13 +709,16 @@ $("exitButton").onclick = () => {
   roomCode = "";
   players = {};
   characters = {};
+
   showScreen(menu);
 };
 
+// Interaksi sementara
 $("interactButton").onclick = () => {
-  // Fitur interaksi kendaraan akan ditambahkan berikutnya.
+  // Fitur kendaraan akan ditambahkan berikutnya.
 };
 
+// Ukuran layar
 window.addEventListener("resize", () => {
   if (!camera || !renderer) return;
 
