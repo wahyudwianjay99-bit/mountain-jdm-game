@@ -51,25 +51,25 @@ let cameraAngle = 0;
 let cameraDistance = 8;
 
 let cameraDragging = false;
+let cameraPointerId = null;
+let joystickPointer = null;
+
 let lastCameraX = 0;
 let lastCameraY = 0;
-
-let joystickPointer = null;
-let cameraPointerId = null;
 
 let jumpVelocity = 0;
 let isJumping = false;
 
 let punchCooldown = false;
-let punchAnimation = 0;
-
-const GRAVITY = 18;
-const JUMP_POWER = 7;
 let lastNetworkUpdate = 0;
 let gameMessageTimer = null;
 
 const SPEED = 5;
 const RUN_SPEED = 8;
+const GRAVITY = 18;
+const JUMP_POWER = 7;
+
+const PUNCH_RANGE = 2.8;
 
 // ======================================
 // TAMPILAN
@@ -92,11 +92,7 @@ function showMessage(message) {
   clearTimeout(gameMessageTimer);
 
   gameMessageTimer = setTimeout(() => {
-    if (currentVehicle) {
-      button.textContent = "KELUAR MOBIL";
-    } else {
-      updateInteraction();
-    }
+    updateInteraction();
   }, 1800);
 }
 
@@ -114,7 +110,6 @@ socket.on("connect", () => {
 
 socket.on("connect_error", error => {
   statusText.textContent = "Koneksi gagal: " + error.message;
-
   console.error("SOCKET ERROR:", error);
 });
 
@@ -135,6 +130,24 @@ socket.on("roomUpdate", data => {
   updateLobbyList();
   updateAllRemotePlayers();
   updateAllVehicles();
+
+  // Sinkronisasi pemain sendiri, termasuk HP dan respawn.
+  const me = players[myId];
+
+  if (me && localPlayer) {
+    updateCharacterLabel(localPlayer, me);
+
+    if (!currentVehicle && me.hp > 0) {
+      if (
+        Math.abs(localPlayer.position.x - me.x) > 3 ||
+        Math.abs(localPlayer.position.z - me.z) > 3
+      ) {
+        localPlayer.position.set(me.x, me.y, me.z);
+        jumpVelocity = 0;
+        isJumping = false;
+      }
+    }
+  }
 });
 
 socket.on("worldUpdate", data => {
@@ -144,7 +157,8 @@ socket.on("worldUpdate", data => {
     players[data.id] = {
       id: data.id,
       name: "Player",
-      color: "#54a8ff"
+      color: "#54a8ff",
+      hp: 100
     };
   }
 
@@ -166,6 +180,38 @@ socket.on("vehicleUpdate", data => {
 });
 
 // ======================================
+// EVENT PUKULAN
+// ======================================
+
+socket.on("playerDamaged", data => {
+  if (!data) return;
+
+  if (data.attackerId === myId && localPlayer) {
+    localPlayer.userData.punch = 1;
+  }
+
+  if (data.targetId === myId) {
+    showMessage("-" + data.damage + " HP!");
+  }
+
+  if (data.targetId !== myId && playerMeshes[data.targetId]) {
+    playerMeshes[data.targetId].userData.punch = 1;
+  }
+});
+
+socket.on("playerKnockedOut", data => {
+  if (data?.playerId === myId) {
+    showMessage("Kamu kalah! Respawn...");
+  }
+});
+
+socket.on("playerRespawned", data => {
+  if (data?.playerId === myId) {
+    showMessage("Kamu sudah respawn!");
+  }
+});
+
+// ======================================
 // BUAT DUNIA
 // ======================================
 
@@ -183,12 +229,9 @@ $("createRoom").addEventListener("click", () => {
     name: playerName,
     color: "#ff4444"
   }, result => {
-    console.log("HASIL CREATE ROOM:", result);
-
     if (!result || !result.ok) {
       statusText.textContent =
         result?.error || "Gagal membuat dunia.";
-
       return;
     }
 
@@ -227,12 +270,9 @@ $("joinRoom").addEventListener("click", () => {
     name: playerName,
     color: "#54a8ff"
   }, result => {
-    console.log("HASIL JOIN ROOM:", result);
-
     if (!result || !result.ok) {
       statusText.textContent =
         result?.error || "Gagal bergabung.";
-
       return;
     }
 
@@ -255,17 +295,16 @@ function updateLobbyList() {
   $("playerCount").textContent = ids.length + "/10";
 
   const list = $("playerList");
-
   list.innerHTML = "";
 
   ids.forEach(id => {
     const p = players[id];
-
     const item = document.createElement("div");
 
     item.className = "player-entry";
 
     item.textContent =
+      "P" + (p.slot || "?") + " - " +
       (p.name || "Player") +
       (id === myId ? " (Kamu)" : "");
 
@@ -314,7 +353,6 @@ $("enterWorld").addEventListener("click", () => {
     console.error("WORLD ERROR:", error);
 
     showScreen(lobby);
-
     alert("Gagal memuat dunia: " + error.message);
   }
 });
@@ -327,7 +365,6 @@ function createWorld() {
   scene = new THREE.Scene();
 
   scene.background = new THREE.Color(0x87b8df);
-
   scene.fog = new THREE.Fog(0x87b8df, 70, 220);
 
   camera = new THREE.PerspectiveCamera(
@@ -383,6 +420,7 @@ function createWorld() {
   setupJoystick();
   setupCamera();
   setupRunButton();
+  setupGameActions();
 
   $("gameInfo").style.zIndex = "5";
   $("controls").style.zIndex = "5";
@@ -410,7 +448,6 @@ function createLighting() {
   );
 
   sunlight.position.set(30, 50, 20);
-
   scene.add(sunlight);
 }
 
@@ -427,7 +464,6 @@ function createGround() {
   );
 
   ground.rotation.x = -Math.PI / 2;
-
   ground.position.y = -0.05;
 
   scene.add(ground);
@@ -455,7 +491,6 @@ function createRoads() {
   );
 
   road2.position.set(0, 0, -35);
-
   scene.add(road2);
 
   const lineMaterial = new THREE.MeshBasicMaterial({
@@ -469,7 +504,6 @@ function createRoads() {
     );
 
     line.position.set(0, 0.08, z);
-
     scene.add(line);
   }
 }
@@ -510,12 +544,7 @@ function createBuildings() {
       z += 20;
     }
 
-    building.position.set(
-      x,
-      height / 2,
-      z
-    );
-
+    building.position.set(x, height / 2, z);
     scene.add(building);
   }
 }
@@ -545,7 +574,6 @@ function createTrees() {
     );
 
     trunk.position.set(x, 1, z);
-
     scene.add(trunk);
 
     const leaves = new THREE.Mesh(
@@ -554,9 +582,47 @@ function createTrees() {
     );
 
     leaves.position.set(x, 3.5, z);
-
     scene.add(leaves);
   }
+}
+
+// ======================================
+// LABEL NAMA DAN DARAH
+// ======================================
+
+function updateCharacterLabel(mesh, data = {}) {
+  if (!mesh?.userData?.ctx) return;
+
+  const { canvas, ctx, texture } = mesh.userData;
+
+  const hp = Math.max(0, Math.min(100, data.hp ?? 100));
+  const name = data.name || "Player";
+  const slot = data.slot || "?";
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = "rgba(0,0,0,0.75)";
+  ctx.fillRect(12, 4, 232, 84);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 24px Arial";
+  ctx.textAlign = "center";
+  ctx.fillText("P" + slot + " - " + name, 128, 32);
+
+  ctx.fillStyle = "#333333";
+  ctx.fillRect(35, 48, 186, 18);
+
+  ctx.fillStyle =
+    hp > 50 ? "#36d66b" :
+    hp > 20 ? "#ffc342" : "#ff4242";
+
+  ctx.fillRect(35, 48, 186 * hp / 100, 18);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 15px Arial";
+  ctx.fillText(hp + " HP", 128, 80);
+
+  texture.needsUpdate = true;
 }
 
 // ======================================
@@ -614,12 +680,12 @@ function makeCharacter(color, data = {}) {
   rightArm.add(rightArmMesh);
   group.add(rightArm);
 
-  const leftLeg = new THREE.Group();
-  leftLeg.position.set(-0.22, 0.65, 0);
-
   const legMaterial = new THREE.MeshLambertMaterial({
     color: 0x263449
   });
+
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.22, 0.65, 0);
 
   const leftLegMesh = new THREE.Mesh(
     new THREE.BoxGeometry(0.27, 0.7, 0.3),
@@ -642,25 +708,23 @@ function makeCharacter(color, data = {}) {
   rightLeg.add(rightLegMesh);
   group.add(rightLeg);
 
-  // Label nama dan HP
   const canvas = document.createElement("canvas");
   canvas.width = 256;
   canvas.height = 96;
 
   const ctx = canvas.getContext("2d");
-
   const texture = new THREE.CanvasTexture(canvas);
 
-  const labelMaterial = new THREE.SpriteMaterial({
-    map: texture,
-    transparent: true,
-    depthTest: false
-  });
+  const label = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthTest: false
+    })
+  );
 
-  const label = new THREE.Sprite(labelMaterial);
   label.position.y = 2.65;
   label.scale.set(2.2, 0.82, 1);
-
   group.add(label);
 
   group.userData = {
@@ -668,12 +732,15 @@ function makeCharacter(color, data = {}) {
     rightArm,
     leftLeg,
     rightLeg,
+
     label,
     canvas,
     ctx,
     texture,
+
     walking: false,
     punch: 0,
+
     targetPosition: new THREE.Vector3(),
     targetRotation: 0
   };
@@ -681,41 +748,6 @@ function makeCharacter(color, data = {}) {
   updateCharacterLabel(group, data);
 
   return group;
-}
-
-function updateCharacterLabel(mesh, data = {}) {
-  if (!mesh?.userData?.ctx) return;
-
-  const { canvas, ctx, texture } = mesh.userData;
-
-  const hp = Math.max(0, Math.min(100, data.hp ?? 100));
-  const name = data.name || "Player";
-  const slot = data.slot || "?";
-
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  ctx.fillStyle = "rgba(0,0,0,0.75)";
-  ctx.fillRect(12, 4, 232, 84);
-
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 24px Arial";
-  ctx.textAlign = "center";
-  ctx.fillText("P" + slot + " - " + name, 128, 32);
-
-  ctx.fillStyle = "#333333";
-  ctx.fillRect(35, 48, 186, 18);
-
-  ctx.fillStyle =
-    hp > 50 ? "#36d66b" :
-    hp > 20 ? "#ffc342" : "#ff4242";
-
-  ctx.fillRect(35, 48, 186 * hp / 100, 18);
-
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "bold 15px Arial";
-  ctx.fillText(hp + " HP", 128, 80);
-
-  texture.needsUpdate = true;
 }
 
 function createLocalPlayer() {
@@ -738,6 +770,10 @@ function createLocalPlayer() {
 
   scene.add(localPlayer);
 }
+
+// ======================================
+// PEMAIN LAIN
+// ======================================
 
 function updateRemotePlayer(id) {
   if (!scene || id === myId) return;
@@ -784,7 +820,6 @@ function updateAllRemotePlayers() {
   Object.keys(playerMeshes).forEach(id => {
     if (!players[id]) {
       scene.remove(playerMeshes[id]);
-
       delete playerMeshes[id];
     }
   });
@@ -799,13 +834,10 @@ function makeCar(color) {
 
   const body = new THREE.Mesh(
     new THREE.BoxGeometry(2.1, 0.65, 4),
-    new THREE.MeshLambertMaterial({
-      color
-    })
+    new THREE.MeshLambertMaterial({ color })
   );
 
   body.position.y = 0.65;
-
   car.add(body);
 
   const cabin = new THREE.Mesh(
@@ -816,7 +848,6 @@ function makeCar(color) {
   );
 
   cabin.position.set(0, 1.25, -0.15);
-
   car.add(cabin);
 
   const wheelMaterial = new THREE.MeshLambertMaterial({
@@ -837,7 +868,6 @@ function makeCar(color) {
     );
 
     wheel.rotation.z = Math.PI / 2;
-
     wheel.position.set(...pos);
 
     car.add(wheel);
@@ -860,12 +890,10 @@ function updateVehicleMesh(id) {
   if (!scene) return;
 
   const data = vehicles[id];
-
   if (!data) return;
 
   if (!vehicleMeshes[id]) {
     vehicleMeshes[id] = makeCar(0xd62828);
-
     scene.add(vehicleMeshes[id]);
   }
 
@@ -896,10 +924,14 @@ function setupJoystick() {
   const base = $("joystick");
   const knob = $("joystickKnob");
 
-  function reset() {
+  function reset(event) {
+    if (
+      event &&
+      event.pointerId !== joystickPointer
+    ) return;
+
     moveX = 0;
     moveY = 0;
-
     joystickPointer = null;
 
     knob.style.transform = "translate(-50%, -50%)";
@@ -915,7 +947,6 @@ function setupJoystick() {
     let dy = event.clientY - centerY;
 
     const max = rect.width * 0.32;
-
     const distance = Math.hypot(dx, dy);
 
     if (distance > max) {
@@ -934,10 +965,11 @@ function setupJoystick() {
     event.preventDefault();
     event.stopPropagation();
 
+    if (joystickPointer !== null) return;
+
     joystickPointer = event.pointerId;
 
     base.setPointerCapture(event.pointerId);
-
     move(event);
   });
 
@@ -945,16 +977,10 @@ function setupJoystick() {
     if (event.pointerId !== joystickPointer) return;
 
     event.preventDefault();
-
     move(event);
   });
 
-  base.addEventListener("pointerup", event => {
-    if (event.pointerId === joystickPointer) {
-      reset();
-    }
-  });
-
+  base.addEventListener("pointerup", reset);
   base.addEventListener("pointercancel", reset);
 }
 
@@ -966,15 +992,11 @@ function setupCamera() {
   const canvas = renderer.domElement;
 
   canvas.addEventListener("pointerdown", event => {
-    // Jangan mulai menggeser kamera jika sentuhan berasal
-    // dari elemen kontrol.
     if (
       event.target.closest("#controls") ||
       event.target.closest("#interaction") ||
       event.target.closest("#gameActions")
-    ) {
-      return;
-    }
+    ) return;
 
     if (cameraPointerId !== null) return;
 
@@ -993,9 +1015,7 @@ function setupCamera() {
     if (
       !cameraDragging ||
       event.pointerId !== cameraPointerId
-    ) {
-      return;
-    }
+    ) return;
 
     const dx = event.clientX - lastCameraX;
     const dy = event.clientY - lastCameraY;
@@ -1013,13 +1033,10 @@ function setupCamera() {
   });
 
   function stopCamera(event) {
-    if (
-      cameraPointerId !== null &&
-      event.pointerId === cameraPointerId
-    ) {
-      cameraDragging = false;
-      cameraPointerId = null;
-    }
+    if (event.pointerId !== cameraPointerId) return;
+
+    cameraDragging = false;
+    cameraPointerId = null;
   }
 
   window.addEventListener("pointerup", stopCamera);
@@ -1035,7 +1052,7 @@ function setupRunButton() {
 
   button.addEventListener("pointerdown", event => {
     event.preventDefault();
-
+    event.stopPropagation();
     running = true;
   });
 
@@ -1050,6 +1067,136 @@ function setupRunButton() {
   button.addEventListener("pointerleave", () => {
     running = false;
   });
+}
+
+// ======================================
+// TOMBOL LOMPAT DAN PUKUL
+// ======================================
+
+function setupGameActions() {
+  const actions = document.createElement("div");
+
+  actions.id = "gameActions";
+
+  Object.assign(actions.style, {
+    position: "fixed",
+    right: "18px",
+    bottom: "25px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "12px",
+    zIndex: "20",
+    pointerEvents: "auto"
+  });
+
+  function makeButton(text, color) {
+    const button = document.createElement("button");
+
+    button.textContent = text;
+
+    Object.assign(button.style, {
+      width: "76px",
+      height: "64px",
+      border: "2px solid rgba(255,255,255,.6)",
+      borderRadius: "18px",
+      background: color,
+      color: "white",
+      fontWeight: "bold",
+      fontSize: "13px",
+      boxShadow: "0 4px 12px rgba(0,0,0,.35)",
+      touchAction: "none"
+    });
+
+    actions.appendChild(button);
+
+    return button;
+  }
+
+  const jumpButton = makeButton("LOMPAT", "#1685d8");
+  const punchButton = makeButton("PUKUL", "#dc4141");
+
+  jumpButton.addEventListener("pointerdown", event => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (!localPlayer || currentVehicle || isJumping) return;
+
+    isJumping = true;
+    jumpVelocity = JUMP_POWER;
+  });
+
+  punchButton.addEventListener("pointerdown", event => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    punchPlayer();
+  });
+
+  game.appendChild(actions);
+}
+
+// ======================================
+// SISTEM PUKULAN
+// ======================================
+
+function punchPlayer() {
+  if (!socket.connected || !localPlayer) return;
+  if (currentVehicle || punchCooldown) return;
+
+  let nearestId = null;
+  let nearestDistance = PUNCH_RANGE;
+
+  const forward = new THREE.Vector3(
+    Math.sin(localPlayer.rotation.y),
+    0,
+    Math.cos(localPlayer.rotation.y)
+  );
+
+  for (const id of Object.keys(players)) {
+    if (id === myId) continue;
+
+    const target = players[id];
+
+    if (target.vehicle) continue;
+    if ((target.hp ?? 100) <= 0) continue;
+
+    const dx = target.x - localPlayer.position.x;
+    const dz = target.z - localPlayer.position.z;
+
+    const distance = Math.hypot(dx, dz);
+
+    if (distance < 0.01 || distance > nearestDistance) {
+      continue;
+    }
+
+    const direction = new THREE.Vector3(
+      dx / distance,
+      0,
+      dz / distance
+    );
+
+    if (
+      forward.dot(direction) <
+      Math.cos(55 * Math.PI / 180)
+    ) continue;
+
+    nearestDistance = distance;
+    nearestId = id;
+  }
+
+  if (!nearestId) {
+    showMessage("Tidak ada pemain di depan!");
+    return;
+  }
+
+  punchCooldown = true;
+  localPlayer.userData.punch = 1;
+
+  socket.emit("punch", nearestId);
+
+  setTimeout(() => {
+    punchCooldown = false;
+  }, 650);
 }
 
 // ======================================
@@ -1090,7 +1237,6 @@ $("interactButton").addEventListener("click", () => {
       showMessage(
         result?.error || "Tidak bisa masuk mobil."
       );
-
       return;
     }
 
@@ -1100,7 +1246,6 @@ $("interactButton").addEventListener("click", () => {
 
     if (result.vehicle) {
       vehicles[nearest] = result.vehicle;
-
       updateVehicleMesh(nearest);
     }
 
@@ -1118,7 +1263,6 @@ function exitVehicle() {
     }
 
     currentVehicle = null;
-
     localPlayer.visible = true;
 
     localPlayer.position.set(
@@ -1191,9 +1335,7 @@ function updateMovement(delta) {
   if (
     Math.abs(x) < 0.05 &&
     Math.abs(y) < 0.05
-  ) {
-    return;
-  }
+  ) return;
 
   const speed = running ? RUN_SPEED : SPEED;
 
@@ -1209,29 +1351,123 @@ function updateMovement(delta) {
     -Math.sin(cameraAngle)
   );
 
-  
-const direction = new THREE.Vector3();
+  const direction = new THREE.Vector3();
 
-direction.addScaledVector(forward, y);
-direction.addScaledVector(right, x);
+  direction.addScaledVector(forward, y);
+  direction.addScaledVector(right, x);
+  direction.normalize();
 
-direction.normalize();
+  const target = currentVehicle
+    ? vehicleMeshes[currentVehicle]
+    : localPlayer;
 
-const target = currentVehicle
-  ? vehicleMeshes[currentVehicle]
-  : localPlayer;
+  if (!target) return;
 
-if (!target) return;
+  target.position.addScaledVector(
+    direction,
+    speed * delta
+  );
 
-target.position.addScaledVector(
-  direction,
-  speed * delta
-);
+  target.rotation.y = Math.atan2(
+    direction.x,
+    direction.z
+  );
+}
 
-target.rotation.y = Math.atan2(
-  direction.x,
-  direction.z
-);
+// ======================================
+// FISIKA LOMPAT
+// ======================================
+
+function updateJump(delta) {
+  if (!localPlayer || currentVehicle) return;
+
+  if (!isJumping) return;
+
+  localPlayer.position.y += jumpVelocity * delta;
+  jumpVelocity -= GRAVITY * delta;
+
+  if (localPlayer.position.y <= 0) {
+    localPlayer.position.y = 0;
+    jumpVelocity = 0;
+    isJumping = false;
+  }
+}
+
+// ======================================
+// ANIMASI KARAKTER
+// ======================================
+
+function updateCharacterAnimations(delta) {
+  if (!localPlayer) return;
+
+  const time = clock.elapsedTime;
+
+  function animateCharacter(mesh, moving) {
+    if (!mesh?.userData) return;
+
+    const data = mesh.userData;
+
+    const walk = moving
+      ? Math.sin(time * 11) * 0.65
+      : 0;
+
+    data.leftLeg.rotation.x = walk;
+    data.rightLeg.rotation.x = -walk;
+
+    if (data.punch > 0) {
+      data.punch = Math.max(
+        0,
+        data.punch - delta * 5
+      );
+
+      data.rightArm.rotation.x = -2.2 * data.punch;
+      data.rightArm.rotation.z = -0.3 * data.punch;
+    } else {
+      data.rightArm.rotation.x = -walk;
+      data.rightArm.rotation.z = 0;
+    }
+
+    data.leftArm.rotation.x = -walk;
+  }
+
+  animateCharacter(
+    localPlayer,
+    Math.abs(moveX) > 0.05 ||
+    Math.abs(moveY) > 0.05
+  );
+
+  Object.values(playerMeshes).forEach(mesh => {
+    animateCharacter(
+      mesh,
+      mesh.userData.walking
+    );
+  });
+}
+
+// ======================================
+// ANIMASI PEMAIN LAIN
+// ======================================
+
+function updateRemoteVisuals(delta) {
+  Object.values(playerMeshes).forEach(mesh => {
+    const data = mesh.userData;
+
+    mesh.position.lerp(
+      data.targetPosition,
+      Math.min(1, delta * 12)
+    );
+
+    let difference =
+      data.targetRotation - mesh.rotation.y;
+
+    difference = Math.atan2(
+      Math.sin(difference),
+      Math.cos(difference)
+    );
+
+    mesh.rotation.y +=
+      difference * Math.min(1, delta * 12);
+  });
 }
 
 // ======================================
@@ -1258,9 +1494,12 @@ function sendWorldUpdate() {
     y: target.position.y,
     z: target.position.z,
     rot: target.rotation.y,
+
     moving:
       Math.abs(moveX) > 0.05 ||
       Math.abs(moveY) > 0.05,
+
+    jumping: isJumping,
     vehicle: currentVehicle
   });
 }
@@ -1312,64 +1551,6 @@ function resizeWorld() {
   );
 }
 
-function updateCharacterAnimations(delta) {
-  if (!localPlayer) return;
-
-  const time = clock.elapsedTime;
-
-  function animateCharacter(mesh, moving) {
-    if (!mesh?.userData) return;
-
-    const data = mesh.userData;
-
-    const walk = moving ? Math.sin(time * 11) * 0.65 : 0;
-
-    data.leftLeg.rotation.x = walk;
-    data.rightLeg.rotation.x = -walk;
-
-    if (data.punch > 0) {
-      data.punch = Math.max(0, data.punch - delta * 5);
-
-      data.rightArm.rotation.x = -2.2 * data.punch;
-      data.rightArm.rotation.z = -0.3 * data.punch;
-    } else {
-      data.rightArm.rotation.x = -walk;
-      data.rightArm.rotation.z = 0;
-    }
-
-    data.leftArm.rotation.x = -walk;
-  }
-
-  animateCharacter(
-    localPlayer,
-    Math.abs(moveX) > 0.05 || Math.abs(moveY) > 0.05
-  );
-
-  Object.values(playerMeshes).forEach(mesh => {
-    animateCharacter(mesh, mesh.userData.walking);
-  });
-}
-
-function updateRemoteVisuals(delta) {
-  Object.values(playerMeshes).forEach(mesh => {
-    const data = mesh.userData;
-
-    mesh.position.lerp(
-      data.targetPosition,
-      Math.min(1, delta * 12)
-    );
-
-    let difference =
-      data.targetRotation - mesh.rotation.y;
-
-    difference = Math.atan2(
-      Math.sin(difference),
-      Math.cos(difference)
-    );
-
-    mesh.rotation.y += difference * Math.min(1, delta * 12);
-  });
-}
 // ======================================
 // LOOP GAME
 // ======================================
@@ -1382,6 +1563,15 @@ function animate() {
   const delta = Math.min(clock.getDelta(), 0.05);
 
   updateMovement(delta);
+  updateJump(delta);
+
+  updateRemoteVisuals(delta);
+  updateCharacterAnimations(delta);
+
+  if (localPlayer && players[myId]) {
+    updateCharacterLabel(localPlayer, players[myId]);
+  }
+
   updateCamera();
   updateInteraction();
   sendWorldUpdate();
