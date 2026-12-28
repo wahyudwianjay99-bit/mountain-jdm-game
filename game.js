@@ -55,6 +55,16 @@ let lastCameraX = 0;
 let lastCameraY = 0;
 
 let joystickPointer = null;
+let cameraPointerId = null;
+
+let jumpVelocity = 0;
+let isJumping = false;
+
+let punchCooldown = false;
+let punchAnimation = 0;
+
+const GRAVITY = 18;
+const JUMP_POWER = 7;
 let lastNetworkUpdate = 0;
 let gameMessageTimer = null;
 
@@ -553,39 +563,171 @@ function createTrees() {
 // KARAKTER
 // ======================================
 
-function makeCharacter(color) {
+function makeCharacter(color, data = {}) {
   const group = new THREE.Group();
 
+  const skin = new THREE.MeshLambertMaterial({
+    color: 0xffd0a0
+  });
+
+  const clothes = new THREE.MeshLambertMaterial({
+    color: color || "#54a8ff"
+  });
+
   const body = new THREE.Mesh(
-    new THREE.BoxGeometry(0.8, 1.1, 0.45),
-    new THREE.MeshLambertMaterial({
-      color: color || "#54a8ff"
-    })
+    new THREE.BoxGeometry(0.8, 1.05, 0.42),
+    clothes
   );
 
-  body.position.y = 1.1;
-
+  body.position.y = 1.15;
   group.add(body);
 
   const head = new THREE.Mesh(
-    new THREE.SphereGeometry(0.32, 10, 8),
-    new THREE.MeshLambertMaterial({
-      color: 0xffd0a0
-    })
+    new THREE.SphereGeometry(0.32, 12, 10),
+    skin
   );
 
   head.position.y = 1.9;
-
   group.add(head);
 
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-0.52, 1.55, 0);
+
+  const leftArmMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.22, 0.75, 0.25),
+    clothes
+  );
+
+  leftArmMesh.position.y = -0.32;
+  leftArm.add(leftArmMesh);
+  group.add(leftArm);
+
+  const rightArm = new THREE.Group();
+  rightArm.position.set(0.52, 1.55, 0);
+
+  const rightArmMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.22, 0.75, 0.25),
+    clothes
+  );
+
+  rightArmMesh.position.y = -0.32;
+  rightArm.add(rightArmMesh);
+  group.add(rightArm);
+
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.22, 0.65, 0);
+
+  const legMaterial = new THREE.MeshLambertMaterial({
+    color: 0x263449
+  });
+
+  const leftLegMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.27, 0.7, 0.3),
+    legMaterial
+  );
+
+  leftLegMesh.position.y = -0.32;
+  leftLeg.add(leftLegMesh);
+  group.add(leftLeg);
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.22, 0.65, 0);
+
+  const rightLegMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.27, 0.7, 0.3),
+    legMaterial
+  );
+
+  rightLegMesh.position.y = -0.32;
+  rightLeg.add(rightLegMesh);
+  group.add(rightLeg);
+
+  // Label nama dan HP
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 96;
+
+  const ctx = canvas.getContext("2d");
+
+  const texture = new THREE.CanvasTexture(canvas);
+
+  const labelMaterial = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false
+  });
+
+  const label = new THREE.Sprite(labelMaterial);
+  label.position.y = 2.65;
+  label.scale.set(2.2, 0.82, 1);
+
+  group.add(label);
+
+  group.userData = {
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+    label,
+    canvas,
+    ctx,
+    texture,
+    walking: false,
+    punch: 0,
+    targetPosition: new THREE.Vector3(),
+    targetRotation: 0
+  };
+
+  updateCharacterLabel(group, data);
+
   return group;
+}
+
+function updateCharacterLabel(mesh, data = {}) {
+  if (!mesh?.userData?.ctx) return;
+
+  const { canvas, ctx, texture } = mesh.userData;
+
+  const hp = Math.max(0, Math.min(100, data.hp ?? 100));
+  const name = data.name || "Player";
+  const slot = data.slot || "?";
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = "rgba(0,0,0,0.75)";
+  ctx.fillRect(12, 4, 232, 84);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 24px Arial";
+  ctx.textAlign = "center";
+  ctx.fillText("P" + slot + " - " + name, 128, 32);
+
+  ctx.fillStyle = "#333333";
+  ctx.fillRect(35, 48, 186, 18);
+
+  ctx.fillStyle =
+    hp > 50 ? "#36d66b" :
+    hp > 20 ? "#ffc342" : "#ff4242";
+
+  ctx.fillRect(35, 48, 186 * hp / 100, 18);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 15px Arial";
+  ctx.fillText(hp + " HP", 128, 80);
+
+  texture.needsUpdate = true;
 }
 
 function createLocalPlayer() {
   const me = players[myId];
 
   localPlayer = makeCharacter(
-    me?.color || "#ff4444"
+    me?.color || "#ff4444",
+    me || {
+      name: playerName,
+      slot: 1,
+      hp: 100
+    }
   );
 
   localPlayer.position.set(
@@ -597,20 +739,22 @@ function createLocalPlayer() {
   scene.add(localPlayer);
 }
 
-// ======================================
-// PEMAIN LAIN
-// ======================================
-
 function updateRemotePlayer(id) {
   if (!scene || id === myId) return;
 
   const data = players[id];
-
   if (!data) return;
 
   if (!playerMeshes[id]) {
     playerMeshes[id] = makeCharacter(
-      data.color || "#54a8ff"
+      data.color || "#54a8ff",
+      data
+    );
+
+    playerMeshes[id].position.set(
+      data.x ?? 0,
+      data.y ?? 0,
+      data.z ?? 0
     );
 
     scene.add(playerMeshes[id]);
@@ -618,13 +762,16 @@ function updateRemotePlayer(id) {
 
   const mesh = playerMeshes[id];
 
-  mesh.position.set(
+  mesh.userData.targetPosition.set(
     data.x ?? 0,
     data.y ?? 0,
     data.z ?? 0
   );
 
-  mesh.rotation.y = data.rot || 0;
+  mesh.userData.targetRotation = data.rot || 0;
+  mesh.userData.walking = Boolean(data.moving);
+
+  updateCharacterLabel(mesh, data);
 }
 
 function updateAllRemotePlayers() {
@@ -819,14 +966,36 @@ function setupCamera() {
   const canvas = renderer.domElement;
 
   canvas.addEventListener("pointerdown", event => {
+    // Jangan mulai menggeser kamera jika sentuhan berasal
+    // dari elemen kontrol.
+    if (
+      event.target.closest("#controls") ||
+      event.target.closest("#interaction") ||
+      event.target.closest("#gameActions")
+    ) {
+      return;
+    }
+
+    if (cameraPointerId !== null) return;
+
+    cameraPointerId = event.pointerId;
     cameraDragging = true;
 
     lastCameraX = event.clientX;
     lastCameraY = event.clientY;
+
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch (error) {}
   });
 
   window.addEventListener("pointermove", event => {
-    if (!cameraDragging) return;
+    if (
+      !cameraDragging ||
+      event.pointerId !== cameraPointerId
+    ) {
+      return;
+    }
 
     const dx = event.clientX - lastCameraX;
     const dy = event.clientY - lastCameraY;
@@ -843,13 +1012,18 @@ function setupCamera() {
     );
   });
 
-  window.addEventListener("pointerup", () => {
-    cameraDragging = false;
-  });
+  function stopCamera(event) {
+    if (
+      cameraPointerId !== null &&
+      event.pointerId === cameraPointerId
+    ) {
+      cameraDragging = false;
+      cameraPointerId = null;
+    }
+  }
 
-  window.addEventListener("pointercancel", () => {
-    cameraDragging = false;
-  });
+  window.addEventListener("pointerup", stopCamera);
+  window.addEventListener("pointercancel", stopCamera);
 }
 
 // ======================================
@@ -1138,6 +1312,64 @@ function resizeWorld() {
   );
 }
 
+function updateCharacterAnimations(delta) {
+  if (!localPlayer) return;
+
+  const time = clock.elapsedTime;
+
+  function animateCharacter(mesh, moving) {
+    if (!mesh?.userData) return;
+
+    const data = mesh.userData;
+
+    const walk = moving ? Math.sin(time * 11) * 0.65 : 0;
+
+    data.leftLeg.rotation.x = walk;
+    data.rightLeg.rotation.x = -walk;
+
+    if (data.punch > 0) {
+      data.punch = Math.max(0, data.punch - delta * 5);
+
+      data.rightArm.rotation.x = -2.2 * data.punch;
+      data.rightArm.rotation.z = -0.3 * data.punch;
+    } else {
+      data.rightArm.rotation.x = -walk;
+      data.rightArm.rotation.z = 0;
+    }
+
+    data.leftArm.rotation.x = -walk;
+  }
+
+  animateCharacter(
+    localPlayer,
+    Math.abs(moveX) > 0.05 || Math.abs(moveY) > 0.05
+  );
+
+  Object.values(playerMeshes).forEach(mesh => {
+    animateCharacter(mesh, mesh.userData.walking);
+  });
+}
+
+function updateRemoteVisuals(delta) {
+  Object.values(playerMeshes).forEach(mesh => {
+    const data = mesh.userData;
+
+    mesh.position.lerp(
+      data.targetPosition,
+      Math.min(1, delta * 12)
+    );
+
+    let difference =
+      data.targetRotation - mesh.rotation.y;
+
+    difference = Math.atan2(
+      Math.sin(difference),
+      Math.cos(difference)
+    );
+
+    mesh.rotation.y += difference * Math.min(1, delta * 12);
+  });
+}
 // ======================================
 // LOOP GAME
 // ======================================
