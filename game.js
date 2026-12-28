@@ -2,6 +2,10 @@
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
 import { io } from "https://cdn.socket.io/4.8.1/socket.io.esm.min.js";
 
+// ======================================
+// ELEMEN HTML
+// ======================================
+
 const $ = id => document.getElementById(id);
 
 const menu = $("menu");
@@ -9,8 +13,13 @@ const lobby = $("lobby");
 const game = $("game");
 const statusText = $("menuStatus");
 
+// ======================================
+// KONEKSI SERVER
+// ======================================
+
 const socket = io(window.SERVER_URL, {
-  transports: ["websocket", "polling"]
+  transports: ["websocket", "polling"],
+  reconnection: true
 });
 
 let myId = null;
@@ -20,13 +29,18 @@ let playerName = "Player";
 let players = {};
 let vehicles = {};
 
-let scene, camera, renderer, clock;
+let scene = null;
+let camera = null;
+let renderer = null;
+let clock = null;
+
 let localPlayer = null;
 
 const playerMeshes = {};
 const vehicleMeshes = {};
 
 let worldStarted = false;
+let animationStarted = false;
 let currentVehicle = null;
 
 let moveX = 0;
@@ -35,6 +49,7 @@ let running = false;
 
 let cameraAngle = 0;
 let cameraDistance = 8;
+
 let cameraDragging = false;
 let lastCameraX = 0;
 let lastCameraY = 0;
@@ -47,18 +62,50 @@ const SPEED = 5;
 const RUN_SPEED = 8;
 
 // ======================================
-// KONEKSI SERVER
+// TAMPILAN
+// ======================================
+
+function showScreen(target) {
+  menu.classList.add("hidden");
+  lobby.classList.add("hidden");
+  game.classList.add("hidden");
+
+  target.classList.remove("hidden");
+}
+
+function showMessage(message) {
+  const button = $("interactButton");
+
+  button.textContent = message;
+  button.style.display = "block";
+
+  clearTimeout(gameMessageTimer);
+
+  gameMessageTimer = setTimeout(() => {
+    if (currentVehicle) {
+      button.textContent = "KELUAR MOBIL";
+    } else {
+      updateInteraction();
+    }
+  }, 1800);
+}
+
+// ======================================
+// KONEKSI SOCKET
 // ======================================
 
 socket.on("connect", () => {
   myId = socket.id;
+
   statusText.textContent = "Server terhubung!";
-  console.log("Server connected:", myId);
+
+  console.log("SERVER TERHUBUNG:", myId);
 });
 
 socket.on("connect_error", error => {
   statusText.textContent = "Koneksi gagal: " + error.message;
-  console.error(error);
+
+  console.error("SOCKET ERROR:", error);
 });
 
 socket.on("disconnect", () => {
@@ -92,29 +139,21 @@ socket.on("worldUpdate", data => {
   }
 
   Object.assign(players[data.id], data);
+
   updateRemotePlayer(data.id);
 });
 
 socket.on("vehicleUpdate", data => {
   if (!data || !data.id) return;
 
-  if (!vehicles[data.id]) vehicles[data.id] = {};
+  if (!vehicles[data.id]) {
+    vehicles[data.id] = {};
+  }
 
   Object.assign(vehicles[data.id], data);
+
   updateVehicleMesh(data.id);
 });
-
-// ======================================
-// TAMPILAN
-// ======================================
-
-function showScreen(target) {
-  menu.classList.add("hidden");
-  lobby.classList.add("hidden");
-  game.classList.add("hidden");
-
-  target.classList.remove("hidden");
-}
 
 // ======================================
 // BUAT DUNIA
@@ -134,16 +173,21 @@ $("createRoom").addEventListener("click", () => {
     name: playerName,
     color: "#ff4444"
   }, result => {
-    console.log("CREATE ROOM:", result);
+    console.log("HASIL CREATE ROOM:", result);
 
     if (!result || !result.ok) {
-      statusText.textContent = "Gagal membuat dunia.";
+      statusText.textContent =
+        result?.error || "Gagal membuat dunia.";
+
       return;
     }
 
     roomCode = result.code;
+
     showScreen(lobby);
     updateLobbyList();
+
+    statusText.textContent = "Dunia berhasil dibuat!";
   });
 });
 
@@ -173,15 +217,17 @@ $("joinRoom").addEventListener("click", () => {
     name: playerName,
     color: "#54a8ff"
   }, result => {
-    console.log("JOIN ROOM:", result);
+    console.log("HASIL JOIN ROOM:", result);
 
     if (!result || !result.ok) {
       statusText.textContent =
         result?.error || "Gagal bergabung.";
+
       return;
     }
 
     roomCode = code;
+
     showScreen(lobby);
     updateLobbyList();
   });
@@ -199,12 +245,14 @@ function updateLobbyList() {
   $("playerCount").textContent = ids.length + "/10";
 
   const list = $("playerList");
+
   list.innerHTML = "";
 
   ids.forEach(id => {
     const p = players[id];
 
     const item = document.createElement("div");
+
     item.className = "player-entry";
 
     item.textContent =
@@ -229,6 +277,7 @@ $("leaveLobby").addEventListener("click", () => {
   vehicles = {};
 
   showScreen(menu);
+
   statusText.textContent = "Kamu keluar dari dunia.";
 });
 
@@ -239,26 +288,36 @@ $("leaveLobby").addEventListener("click", () => {
 $("enterWorld").addEventListener("click", () => {
   showScreen(game);
 
-  if (!worldStarted) {
-    try {
-      createWorld();
-      worldStarted = true;
+  if (worldStarted) return;
+
+  try {
+    createWorld();
+
+    worldStarted = true;
+
+    if (!animationStarted) {
+      animationStarted = true;
       animate();
-    } catch (error) {
-      console.error(error);
-      showScreen(lobby);
-      alert("Gagal memuat dunia: " + error.message);
     }
+
+  } catch (error) {
+    console.error("WORLD ERROR:", error);
+
+    showScreen(lobby);
+
+    alert("Gagal memuat dunia: " + error.message);
   }
 });
 
 // ======================================
-// MEMBUAT DUNIA
+// MEMBUAT DUNIA 3D
 // ======================================
 
 function createWorld() {
   scene = new THREE.Scene();
+
   scene.background = new THREE.Color(0x87b8df);
+
   scene.fog = new THREE.Fog(0x87b8df, 70, 220);
 
   camera = new THREE.PerspectiveCamera(
@@ -274,7 +333,7 @@ function createWorld() {
   });
 
   renderer.setPixelRatio(
-    Math.min(window.devicePixelRatio, 1.5)
+    Math.min(window.devicePixelRatio || 1, 1.5)
   );
 
   renderer.setSize(
@@ -284,6 +343,8 @@ function createWorld() {
 
   renderer.domElement.style.position = "absolute";
   renderer.domElement.style.inset = "0";
+  renderer.domElement.style.width = "100%";
+  renderer.domElement.style.height = "100%";
   renderer.domElement.style.zIndex = "0";
   renderer.domElement.style.touchAction = "none";
 
@@ -294,22 +355,7 @@ function createWorld() {
 
   clock = new THREE.Clock();
 
-  const ambient = new THREE.HemisphereLight(
-    0xffffff,
-    0x52634c,
-    2
-  );
-
-  scene.add(ambient);
-
-  const sunlight = new THREE.DirectionalLight(
-    0xffffff,
-    2
-  );
-
-  sunlight.position.set(30, 50, 20);
-  scene.add(sunlight);
-
+  createLighting();
   createGround();
   createRoads();
   createBuildings();
@@ -336,6 +382,29 @@ function createWorld() {
 }
 
 // ======================================
+// PENCAHAYAAN
+// ======================================
+
+function createLighting() {
+  const ambient = new THREE.HemisphereLight(
+    0xffffff,
+    0x52634c,
+    2
+  );
+
+  scene.add(ambient);
+
+  const sunlight = new THREE.DirectionalLight(
+    0xffffff,
+    2
+  );
+
+  sunlight.position.set(30, 50, 20);
+
+  scene.add(sunlight);
+}
+
+// ======================================
 // TANAH
 // ======================================
 
@@ -348,6 +417,7 @@ function createGround() {
   );
 
   ground.rotation.x = -Math.PI / 2;
+
   ground.position.y = -0.05;
 
   scene.add(ground);
@@ -358,23 +428,24 @@ function createGround() {
 // ======================================
 
 function createRoads() {
-  const material = new THREE.MeshLambertMaterial({
+  const roadMaterial = new THREE.MeshLambertMaterial({
     color: 0x333940
   });
 
   const road1 = new THREE.Mesh(
     new THREE.BoxGeometry(16, 0.08, 500),
-    material
+    roadMaterial
   );
 
   scene.add(road1);
 
   const road2 = new THREE.Mesh(
     new THREE.BoxGeometry(500, 0.08, 16),
-    material
+    roadMaterial
   );
 
   road2.position.set(0, 0, -35);
+
   scene.add(road2);
 
   const lineMaterial = new THREE.MeshBasicMaterial({
@@ -388,6 +459,7 @@ function createRoads() {
     );
 
     line.position.set(0, 0.08, z);
+
     scene.add(line);
   }
 }
@@ -428,7 +500,12 @@ function createBuildings() {
       z += 20;
     }
 
-    building.position.set(x, height / 2, z);
+    building.position.set(
+      x,
+      height / 2,
+      z
+    );
+
     scene.add(building);
   }
 }
@@ -438,6 +515,14 @@ function createBuildings() {
 // ======================================
 
 function createTrees() {
+  const trunkMaterial = new THREE.MeshLambertMaterial({
+    color: 0x654321
+  });
+
+  const leafMaterial = new THREE.MeshLambertMaterial({
+    color: 0x176b38
+  });
+
   for (let i = 0; i < 65; i++) {
     const x = (Math.random() - 0.5) * 180;
     const z = (Math.random() - 0.5) * 220;
@@ -446,22 +531,20 @@ function createTrees() {
 
     const trunk = new THREE.Mesh(
       new THREE.CylinderGeometry(0.2, 0.3, 2, 6),
-      new THREE.MeshLambertMaterial({
-        color: 0x654321
-      })
+      trunkMaterial
     );
 
     trunk.position.set(x, 1, z);
+
     scene.add(trunk);
 
     const leaves = new THREE.Mesh(
       new THREE.ConeGeometry(1.5, 4, 7),
-      new THREE.MeshLambertMaterial({
-        color: 0x176b38
-      })
+      leafMaterial
     );
 
     leaves.position.set(x, 3.5, z);
+
     scene.add(leaves);
   }
 }
@@ -481,6 +564,7 @@ function makeCharacter(color) {
   );
 
   body.position.y = 1.1;
+
   group.add(body);
 
   const head = new THREE.Mesh(
@@ -491,6 +575,7 @@ function makeCharacter(color) {
   );
 
   head.position.y = 1.9;
+
   group.add(head);
 
   return group;
@@ -520,6 +605,7 @@ function updateRemotePlayer(id) {
   if (!scene || id === myId) return;
 
   const data = players[id];
+
   if (!data) return;
 
   if (!playerMeshes[id]) {
@@ -533,9 +619,9 @@ function updateRemotePlayer(id) {
   const mesh = playerMeshes[id];
 
   mesh.position.set(
-    data.x || 0,
-    data.y || 0,
-    data.z || 0
+    data.x ?? 0,
+    data.y ?? 0,
+    data.z ?? 0
   );
 
   mesh.rotation.y = data.rot || 0;
@@ -551,6 +637,7 @@ function updateAllRemotePlayers() {
   Object.keys(playerMeshes).forEach(id => {
     if (!players[id]) {
       scene.remove(playerMeshes[id]);
+
       delete playerMeshes[id];
     }
   });
@@ -571,6 +658,7 @@ function makeCar(color) {
   );
 
   body.position.y = 0.65;
+
   car.add(body);
 
   const cabin = new THREE.Mesh(
@@ -581,6 +669,7 @@ function makeCar(color) {
   );
 
   cabin.position.set(0, 1.25, -0.15);
+
   car.add(cabin);
 
   const wheelMaterial = new THREE.MeshLambertMaterial({
@@ -601,6 +690,7 @@ function makeCar(color) {
     );
 
     wheel.rotation.z = Math.PI / 2;
+
     wheel.position.set(...pos);
 
     car.add(wheel);
@@ -623,20 +713,21 @@ function updateVehicleMesh(id) {
   if (!scene) return;
 
   const data = vehicles[id];
+
   if (!data) return;
 
   if (!vehicleMeshes[id]) {
-    const mesh = makeCar(0xd62828);
-    vehicleMeshes[id] = mesh;
-    scene.add(mesh);
+    vehicleMeshes[id] = makeCar(0xd62828);
+
+    scene.add(vehicleMeshes[id]);
   }
 
   const mesh = vehicleMeshes[id];
 
   mesh.position.set(
-    data.x || 0,
-    data.y || 0,
-    data.z || 0
+    data.x ?? 0,
+    data.y ?? 0,
+    data.z ?? 0
   );
 
   mesh.rotation.y = data.rot || 0;
@@ -661,10 +752,10 @@ function setupJoystick() {
   function reset() {
     moveX = 0;
     moveY = 0;
+
     joystickPointer = null;
 
-    knob.style.transform =
-      "translate(-50%, -50%)";
+    knob.style.transform = "translate(-50%, -50%)";
   }
 
   function move(event) {
@@ -677,6 +768,7 @@ function setupJoystick() {
     let dy = event.clientY - centerY;
 
     const max = rect.width * 0.32;
+
     const distance = Math.hypot(dx, dy);
 
     if (distance > max) {
@@ -696,6 +788,7 @@ function setupJoystick() {
     event.stopPropagation();
 
     joystickPointer = event.pointerId;
+
     base.setPointerCapture(event.pointerId);
 
     move(event);
@@ -705,11 +798,14 @@ function setupJoystick() {
     if (event.pointerId !== joystickPointer) return;
 
     event.preventDefault();
+
     move(event);
   });
 
   base.addEventListener("pointerup", event => {
-    if (event.pointerId === joystickPointer) reset();
+    if (event.pointerId === joystickPointer) {
+      reset();
+    }
   });
 
   base.addEventListener("pointercancel", reset);
@@ -765,6 +861,7 @@ function setupRunButton() {
 
   button.addEventListener("pointerdown", event => {
     event.preventDefault();
+
     running = true;
   });
 
@@ -816,17 +913,24 @@ $("interactButton").addEventListener("click", () => {
 
   socket.emit("enterVehicle", nearest, result => {
     if (!result || !result.ok) {
-      showMessage(result?.error || "Tidak bisa masuk mobil.");
+      showMessage(
+        result?.error || "Tidak bisa masuk mobil."
+      );
+
       return;
     }
 
     currentVehicle = nearest;
+
     showMessage("Berhasil masuk mobil!");
 
     if (result.vehicle) {
       vehicles[nearest] = result.vehicle;
+
       updateVehicleMesh(nearest);
     }
+
+    localPlayer.visible = false;
   });
 });
 
@@ -841,6 +945,8 @@ function exitVehicle() {
 
     currentVehicle = null;
 
+    localPlayer.visible = true;
+
     localPlayer.position.set(
       result.x,
       result.y,
@@ -851,6 +957,10 @@ function exitVehicle() {
   });
 }
 
+// ======================================
+// TOMBOL KELUAR
+// ======================================
+
 $("exitButton").addEventListener("click", () => {
   if (currentVehicle) {
     exitVehicle();
@@ -860,7 +970,7 @@ $("exitButton").addEventListener("click", () => {
 });
 
 // ======================================
-// TAMPILKAN TOMBOL INTERAKSI
+// TOMBOL INTERAKSI
 // ======================================
 
 function updateInteraction() {
@@ -895,7 +1005,7 @@ function updateInteraction() {
 }
 
 // ======================================
-// GERAKAN
+// GERAKAN KARAKTER DAN MOBIL
 // ======================================
 
 function updateMovement(delta) {
@@ -904,7 +1014,10 @@ function updateMovement(delta) {
   const x = moveX;
   const y = -moveY;
 
-  if (Math.abs(x) < 0.05 && Math.abs(y) < 0.05) {
+  if (
+    Math.abs(x) < 0.05 &&
+    Math.abs(y) < 0.05
+  ) {
     return;
   }
 
@@ -922,32 +1035,33 @@ function updateMovement(delta) {
     -Math.sin(cameraAngle)
   );
 
-  const direction = new THREE.Vector3();
+  
+const direction = new THREE.Vector3();
 
-  direction.addScaledVector(forward, y);
-  direction.addScaledVector(right, x);
+direction.addScaledVector(forward, y);
+direction.addScaledVector(right, x);
 
-  direction.normalize();
+direction.normalize();
 
-  const target = currentVehicle
-    ? vehicleMeshes[currentVehicle]
-    : localPlayer;
+const target = currentVehicle
+  ? vehicleMeshes[currentVehicle]
+  : localPlayer;
 
-  if (!target) return;
+if (!target) return;
 
-  target.position.addScaledVector(
-    direction,
-    speed * delta
-  );
+target.position.addScaledVector(
+  direction,
+  speed * delta
+);
 
-  target.rotation.y = Math.atan2(
-    direction.x,
-    direction.z
-  );
+target.rotation.y = Math.atan2(
+  direction.x,
+  direction.z
+);
 }
 
 // ======================================
-// KIRIM DATA SERVER
+// KIRIM DATA KE SERVER
 // ======================================
 
 function sendWorldUpdate() {
@@ -963,19 +1077,22 @@ function sendWorldUpdate() {
     ? vehicleMeshes[currentVehicle]
     : localPlayer;
 
+  if (!target) return;
+
   socket.emit("worldUpdate", {
     x: target.position.x,
     y: target.position.y,
     z: target.position.z,
     rot: target.rotation.y,
-    moving: Math.abs(moveX) > 0.05 ||
-            Math.abs(moveY) > 0.05,
+    moving:
+      Math.abs(moveX) > 0.05 ||
+      Math.abs(moveY) > 0.05,
     vehicle: currentVehicle
   });
 }
 
 // ======================================
-// KAMERA MENGIKUTI PEMAIN
+// KAMERA
 // ======================================
 
 function updateCamera() {
@@ -991,4 +1108,57 @@ function updateCamera() {
     Math.cos(cameraAngle) * cameraDistance
   );
 
-  const desir
+  const desiredPosition = target.position
+    .clone()
+    .add(offset);
+
+  camera.position.lerp(desiredPosition, 0.12);
+
+  const lookTarget = target.position.clone();
+  lookTarget.y += 1.2;
+
+  camera.lookAt(lookTarget);
+}
+
+// ======================================
+// RESIZE LAYAR
+// ======================================
+
+function resizeWorld() {
+  if (!camera || !renderer) return;
+
+  camera.aspect =
+    window.innerWidth / window.innerHeight;
+
+  camera.updateProjectionMatrix();
+
+  renderer.setSize(
+    window.innerWidth,
+    window.innerHeight
+  );
+}
+
+// ======================================
+// LOOP GAME
+// ======================================
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  if (!renderer || !scene || !camera) return;
+
+  const delta = Math.min(clock.getDelta(), 0.05);
+
+  updateMovement(delta);
+  updateCamera();
+  updateInteraction();
+  sendWorldUpdate();
+
+  renderer.render(scene, camera);
+}
+
+// ======================================
+// SELESAI
+// ======================================
+
+console.log("MOUNTAIN CITY GAME JS BERHASIL DIMUAT");
