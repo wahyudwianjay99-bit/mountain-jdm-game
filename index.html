@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#101827">
+  <title>Mountain JDM Racing</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="menu" class="screen">
+    <div class="brand">MOUNTAIN <span>JDM</span> RACING</div>
+    <p class="sub">Balapan pegunungan • Online sampai 10 pemain</p>
+    <div class="panel">
+      <label>Nama pemain</label>
+      <input id="playerName" maxlength="16" placeholder="Nama kamu" value="Racer">
+      <label>Warna mobil</label>
+      <select id="carColor">
+        <option value="#e84b3c">Merah</option><option value="#2586e8">Biru</option>
+        <option value="#f2c230">Kuning</option><option value="#eeeeee">Putih</option>
+        <option value="#292d38">Hitam</option><option value="#36b878">Hijau</option>
+      </select>
+      <button id="createBtn" class="primary">BUAT ROOM</button>
+      <div class="joinrow"><input id="roomCode" maxlength="6" placeholder="KODE ROOM"><button id="joinBtn">GABUNG</button></div>
+      <p id="status" class="status">Hubungkan ke server untuk mulai bermain.</p>
+    </div>
+    <p class="tiny">Prototype awal • Koneksi internet diperlukan untuk multiplayer</p>
+  </div>
+
+  <div id="lobby" class="screen hidden">
+    <div class="panel lobbyPanel">
+      <div class="brand small">ROOM <span id="roomLabel">------</span></div>
+      <p id="lobbyStatus">Menunggu pemain...</p>
+      <div id="playerList"></div>
+      <button id="startBtn" class="primary">MULAI BALAPAN</button>
+      <button id="leaveBtn" class="secondary">KELUAR ROOM</button>
+      <p class="tiny">Bagikan kode room kepada teman. Maksimal 10 pemain.</p>
+    </div>
+  </div>
+
+  <div id="game" class="hidden">
+    <div id="hud">
+      <div class="hudbox"><b id="lapText">LAP 1/3</b><span id="placeText">POSISI --</span></div>
+      <div class="hudbox codebox">ROOM <b id="gameRoom">------</b></div>
+      <div class="hudbox"><b id="speedText">0</b><span>KM/J</span></div>
+    </div>
+    <div id="raceMessage">3</div>
+    <div id="touchControls">
+      <div class="steer">
+        <button data-control="left">◀</button><button data-control="right">▶</button>
+      </div>
+      <div class="pedals">
+        <button data-control="brake" class="brake">REM</button>
+        <button data-control="gas" class="gas">GAS</button>
+      </div>
+    </div>
+    <button id="exitGame" class="exit">KELUAR</button>
+    <div id="finishPanel" class="hidden">
+      <h2>BALAPAN SELESAI!</h2><p id="finishText"></p>
+      <button id="backLobby" class="primary">KEMBALI KE ROOM</button>
+    </div>
+  </div>
+  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+  <script src="config.js"></script>
+  <script type="module" src="game.js"></script>
+</body>
+</html>
