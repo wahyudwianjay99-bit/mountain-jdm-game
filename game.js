@@ -22,6 +22,17 @@ const keys = {};
 const joystick = { x: 0, y: 0 };
 let rotation = 0;
 
+let cameraYaw = 0;
+let cameraPitch = 0.35;
+
+let verticalVelocity = 0;
+let grounded = true;
+let jumpRequested = false;
+
+let cameraPointer = null;
+let lastPointerX = 0;
+let lastPointerY = 0;
+
 const SERVER = window.SERVER_URL;
 
 function setStatus(message) {
