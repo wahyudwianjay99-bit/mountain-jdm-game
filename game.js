@@ -8,7 +8,9 @@ const lobby = $("lobby");
 const game = $("game");
 const status = $("menuStatus");
 
-let socket;
+const SERVER = window.SERVER_URL;
+
+let socket = null;
 let roomCode = "";
 let myId = "";
 
@@ -17,12 +19,26 @@ let vehiclesData = {};
 let characters = {};
 let cars = {};
 
-let scene, camera, renderer, clock;
-let me;
+let scene, camera, renderer, clock, me;
 
 let inWorld = false;
 let currentVehicle = null;
 let carSpeed = 0;
+
+let rotation = 0;
+let cameraYaw = 0;
+let cameraPitch = 0.35;
+
+let verticalVelocity = 0;
+let grounded = true;
+let jumpRequested = false;
+let running = false;
+
+let networkTimer = 0;
+let cameraPointer = null;
+let lastPointerX = 0;
+let lastPointerY = 0;
+let joystickPointer = null;
 
 const keys = {};
 const joystick = { x: 0, y: 0 };
@@ -34,23 +50,9 @@ const driveKeys = {
   brake: false
 };
 
-let rotation = 0;
-let cameraYaw = 0;
-let cameraPitch = 0.35;
-
-let verticalVelocity = 0;
-let grounded = true;
-let jumpRequested = false;
-let running = false;
-
-let cameraPointer = null;
-let lastPointerX = 0;
-let lastPointerY = 0;
-
-let joystickPointer = null;
-let networkTimer = 0;
-
-const SERVER = window.SERVER_URL;
+// ===============================
+// DASAR
+// ===============================
 
 function setStatus(message) {
   if (status) status.textContent = message;
@@ -69,76 +71,115 @@ function connectServer() {
     return false;
   }
 
-  if (!socket) {
-    socket = io(SERVER, {
-      transports: ["websocket", "polling"]
-    });
+  if (socket) return true;
 
-    socket.on("connect", () => {
-      myId = socket.id;
-    });
-
-    socket.on("connect_error", () => {
-      setStatus("Tidak bisa terhubung ke server.");
-    });
-
-    socket.on("roomUpdate", data => {
-      players = data.players || {};
-      vehiclesData = data.vehicles || {};
-
-      updateLobby();
-      syncCharacters();
-      syncVehicles();
-    });
-
-    socket.on("worldUpdate", data => {
-      if (!data || data.id === myId) return;
-
-      players[data.id] = data;
-      syncCharacters();
-    });
-
-    socket.on("vehicleUpdate", data => {
-      if (!data || !data.id) return;
-
-      vehiclesData[data.id] = data;
-      syncVehicles();
-    });
-
-    socket.on("disconnect", () => {
-      setStatus("Koneksi terputus.");
-    });
+  if (typeof io === "undefined") {
+    setStatus("Socket.IO gagal dimuat. Periksa koneksi internet.");
+    return false;
   }
+
+  socket = io(SERVER, {
+    transports: ["websocket", "polling"],
+    reconnection: true,
+    reconnectionAttempts: 5,
+    timeout: 15000
+  });
+
+  socket.on("connect", () => {
+    myId = socket.id;
+    console.log("Terhubung:", myId);
+  });
+
+  socket.on("connect_error", error => {
+    console.error("Koneksi error:", error);
+    setStatus("Tidak bisa terhubung ke server.");
+  });
+
+  socket.on("disconnect", () => {
+    setStatus("Koneksi terputus.");
+  });
+
+  socket.on("roomUpdate", data => {
+    players = data.players || {};
+    vehiclesData = data.vehicles || {};
+
+    updateLobby();
+    syncCharacters();
+    syncVehicles();
+  });
+
+  socket.on("worldUpdate", data => {
+    if (!data || data.id === myId) return;
+
+    players[data.id] = data;
+    syncCharacters();
+  });
+
+  socket.on("vehicleUpdate", data => {
+    if (!data || !data.id) return;
+
+    vehiclesData[data.id] = data;
+    syncVehicles();
+  });
 
   return true;
 }
 
-function createRoom() {
+function waitForConnection(callback) {
   if (!connectServer()) return;
 
-  const name = $("playerName").value.trim() || "Player";
+  if (socket.connected) {
+    callback();
+    return;
+  }
 
   setStatus("Menghubungkan ke server...");
 
-  socket.emit("createRoom", {
-    name,
-    color: "#ffad54"
-  }, result => {
-    if (!result?.ok) {
-      setStatus(result?.error || "Gagal membuat dunia.");
-      return;
-    }
+  let finished = false;
 
-    roomCode = result.code;
-    $("roomCodeDisplay").textContent = roomCode;
-    showScreen(lobby);
+  const timeout = setTimeout(() => {
+    if (finished) return;
+    finished = true;
+    setStatus("Koneksi gagal. Coba lagi.");
+  }, 15000);
+
+  socket.once("connect", () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timeout);
+    callback();
+  });
+}
+
+// ===============================
+// BUAT DAN GABUNG DUNIA
+// ===============================
+
+function createRoom() {
+  waitForConnection(() => {
+    const name = $("playerName").value.trim() || "Player";
+
+    setStatus("Membuat dunia...");
+
+    socket.emit("createRoom", {
+      name,
+      color: "#ffad54"
+    }, result => {
+      if (!result || !result.ok) {
+        setStatus(result?.error || "Gagal membuat dunia.");
+        return;
+      }
+
+      roomCode = result.code;
+      $("roomCodeDisplay").textContent = roomCode;
+
+      showScreen(lobby);
+      setStatus("Dunia berhasil dibuat!");
+    });
   });
 }
 
 function joinRoom() {
-  if (!connectServer()) return;
-
-  const name = $("playerName").value.trim() || "Player";
   const code = $("roomCode").value.trim().toUpperCase();
 
   if (!code) {
@@ -146,26 +187,37 @@ function joinRoom() {
     return;
   }
 
-  setStatus("Mencari dunia...");
+  waitForConnection(() => {
+    const name = $("playerName").value.trim() || "Player";
 
-  socket.emit("joinRoom", {
-    code,
-    name,
-    color: "#54a8ff"
-  }, result => {
-    if (!result?.ok) {
-      setStatus(result?.error || "Gagal bergabung.");
-      return;
-    }
+    setStatus("Mencari dunia...");
 
-    roomCode = code;
-    $("roomCodeDisplay").textContent = roomCode;
-    showScreen(lobby);
+    socket.emit("joinRoom", {
+      code,
+      name,
+      color: "#54a8ff"
+    }, result => {
+      if (!result || !result.ok) {
+        setStatus(result?.error || "Gagal bergabung.");
+        return;
+      }
+
+      roomCode = code;
+      $("roomCodeDisplay").textContent = roomCode;
+
+      showScreen(lobby);
+      setStatus("Berhasil bergabung!");
+    });
   });
 }
 
+$("createRoom").addEventListener("click", createRoom);
+$("joinRoom").addEventListener("click", joinRoom);
+
 function updateLobby() {
   const list = $("playerList");
+  if (!list) return;
+
   list.innerHTML = "";
 
   const entries = Object.values(players);
@@ -180,11 +232,8 @@ function updateLobby() {
   });
 }
 
-$("createRoom").onclick = createRoom;
-$("joinRoom").onclick = joinRoom;
-
-$("leaveLobby").onclick = () => {
-  if (socket && roomCode) {
+$("leaveLobby").addEventListener("click", () => {
+  if (socket && socket.connected && roomCode) {
     socket.emit("leaveRoom", roomCode);
   }
 
@@ -193,17 +242,21 @@ $("leaveLobby").onclick = () => {
   vehiclesData = {};
 
   showScreen(menu);
-};
+});
 
-$("enterWorld").onclick = () => {
-  if (!socket?.connected) {
+$("enterWorld").addEventListener("click", () => {
+  if (!socket || !socket.connected) {
     setStatus("Koneksi server terputus.");
     showScreen(menu);
     return;
   }
 
   startWorld();
-};
+});
+
+// ===============================
+// OBJEK 3D
+// ===============================
 
 function material(color) {
   return new THREE.MeshLambertMaterial({ color });
@@ -218,8 +271,8 @@ function box(parent, x, y, z, sx, sy, sz, color) {
   mesh.position.set(x, y, z);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
-  parent.add(mesh);
 
+  parent.add(mesh);
   return mesh;
 }
 
@@ -255,12 +308,8 @@ function createCity() {
   box(scene, 10, 0.08, 0, 3, 0.2, 220, 0xbababa);
 
   const colors = [
-    0xffbd69,
-    0xe77b72,
-    0x8ac7d8,
-    0xd7d1b8,
-    0xb4a4df,
-    0x91bd85
+    0xffbd69, 0xe77b72, 0x8ac7d8,
+    0xd7d1b8, 0xb4a4df, 0x91bd85
   ];
 
   for (let i = 0; i < 38; i++) {
@@ -273,13 +322,8 @@ function createCity() {
     const depth = 7 + Math.random() * 6;
 
     box(
-      scene,
-      x,
-      height / 2,
-      z,
-      width,
-      height,
-      depth,
+      scene, x, height / 2, z,
+      width, height, depth,
       colors[i % colors.length]
     );
 
@@ -290,9 +334,7 @@ function createCity() {
           x + w * 1.8,
           floor * 2.5,
           z + depth / 2 + 0.06,
-          1.1,
-          1.2,
-          0.1,
+          1.1, 1.2, 0.1,
           0x8ed6ed
         );
       }
@@ -369,7 +411,7 @@ function createCharacter(color = 0xffad54) {
 }
 
 // ===============================
-// MOBIL JDM
+// MOBIL
 // ===============================
 
 function createCar(color = 0xe83c45) {
@@ -410,7 +452,7 @@ function createCar(color = 0xe83c45) {
 }
 
 // ===============================
-// SINKRONISASI MULTIPLAYER
+// SINKRONISASI
 // ===============================
 
 function syncVehicles() {
@@ -428,15 +470,13 @@ function syncVehicles() {
       cars[id] = car;
     }
 
-    const car = cars[id];
-
-    car.group.position.set(
+    cars[id].group.position.set(
       Number(data.x) || 0,
       0,
       Number(data.z) || 0
     );
 
-    car.group.rotation.y = Number(data.rot) || 0;
+    cars[id].group.rotation.y = Number(data.rot) || 0;
   }
 }
 
@@ -474,8 +514,10 @@ function syncCharacters() {
   }
 
   const online = $("onlineCount");
+
   if (online) {
-    online.textContent = "Online: " + Object.keys(players).length;
+    online.textContent =
+      "Online: " + Object.keys(players).length;
   }
 }
 
@@ -498,7 +540,7 @@ function animateCharacter(character, moving, delta) {
 }
 
 // ===============================
-// TOMBOL
+// TOMBOL TAMBAHAN
 // ===============================
 
 function makeButton(id, label, color) {
@@ -536,7 +578,7 @@ function createDriveControls() {
     display: "none",
     gridTemplateColumns: "65px 65px",
     gap: "9px",
-    zIndex: "20",
+    zIndex: "30",
     pointerEvents: "auto"
   });
 
@@ -554,7 +596,6 @@ function createDriveControls() {
       e.stopPropagation();
 
       driveKeys[key] = true;
-
       button.setPointerCapture(e.pointerId);
     });
 
@@ -585,7 +626,7 @@ function createJumpButton() {
     width: "75px",
     height: "75px",
     borderRadius: "50%",
-    zIndex: "20",
+    zIndex: "30",
     pointerEvents: "auto"
   });
 
@@ -645,186 +686,7 @@ function setupCameraControls() {
 }
 
 // ===============================
-// TAMPILAN KONTROL
-// ===============================
-
-function updateControlVisibility() {
-  const driving = Boolean(currentVehicle);
-
-  const drive = $("driveControls");
-  const stick = $("joystick");
-  const run = $("runButton");
-  const jump = $("jumpButton");
-  const interact = $("interactButton");
-
-  if (drive) drive.style.display = driving ? "grid" : "none";
-  if (stick) stick.style.display = driving ? "none" : "block";
-  if (run) run.style.display = driving ? "none" : "block";
-  if (jump) jump.style.display = driving ? "none" : "block";
-
-  if (interact) {
-    interact.textContent = driving
-      ? "KELUAR MOBIL"
-      : "MASUK MOBIL";
-  }
-
-  if (driving) {
-    resetJoystick();
-  }
-}
-
-// ===============================
-// MEMULAI DUNIA
-// ===============================
-
-function startWorld() {
-  if (inWorld) return;
-
-  inWorld = true;
-  showScreen(game);
-
-  scene = new THREE.Scene();
-
-  camera = new THREE.PerspectiveCamera(
-    65,
-    window.innerWidth / window.innerHeight,
-    0.1,
-    400
-  );
-
-  renderer = new THREE.WebGLRenderer({
-    antialias: false,
-    powerPreference: "high-performance"
-  });
-
-  renderer.setPixelRatio(
-    Math.min(window.devicePixelRatio, 1.5)
-  );
-
-  renderer.setSize(window.innerWidth, window.innerHeight);
-
-  game.appendChild(renderer.domElement);
-
-  setupCameraControls();
-  createJumpButton();
-  createDriveControls();
-
-  clock = new THREE.Clock();
-
-  createCity();
-
-  me = createCharacter(0xffad54);
-  scene.add(me.group);
-
-  me.group.position.set(0, 0, 5);
-
-  cameraYaw = 0;
-  cameraPitch = 0.35;
-  rotation = 0;
-
-  camera.position.set(0, 5, 11);
-
-  syncVehicles();
-  syncCharacters();
-
-  updateControlVisibility();
-
-  animate();
-}
-
-// ===============================
-// MASUK DAN KELUAR MOBIL
-// ===============================
-
-function findNearestVehicle() {
-  let nearest = null;
-  let nearestDistance = 5;
-
-  for (const id of Object.keys(vehiclesData)) {
-    const vehicle = vehiclesData[id];
-
-    if (vehicle.occupied) continue;
-
-    const distance = Math.hypot(
-      me.group.position.x - vehicle.x,
-      me.group.position.z - vehicle.z
-    );
-
-    if (distance < nearestDistance) {
-      nearest = id;
-      nearestDistance = distance;
-    }
-  }
-
-  return nearest;
-}
-
-function enterVehicle() {
-  const nearest = findNearestVehicle();
-
-  if (!nearest) {
-    setStatus("Dekati mobil yang kosong terlebih dahulu.");
-    return;
-  }
-
-  socket.emit("enterVehicle", nearest, result => {
-    if (!result?.ok) {
-      setStatus(result?.error || "Tidak bisa masuk mobil.");
-      return;
-    }
-
-    currentVehicle = nearest;
-    carSpeed = 0;
-
-    me.group.visible = false;
-
-    vehiclesData[nearest] = result.vehicle;
-
-    syncVehicles();
-    updateControlVisibility();
-
-    setStatus("Berhasil masuk mobil!");
-  });
-}
-
-function leaveVehicle() {
-  socket.emit("leaveVehicle", result => {
-    if (!result?.ok) return;
-
-    currentVehicle = null;
-    carSpeed = 0;
-
-    me.group.position.set(
-      result.x,
-      result.y,
-      result.z
-    );
-
-    me.group.visible = true;
-
-    driveKeys.left = false;
-    driveKeys.right = false;
-    driveKeys.gas = false;
-    driveKeys.brake = false;
-
-    updateControlVisibility();
-
-    setStatus("Kamu keluar dari mobil.");
-  });
-}
-
-$("interactButton").onclick = () => {
-  if (!socket?.connected) return;
-
-  if (currentVehicle) {
-    leaveVehicle();
-  } else {
-    enterVehicle();
-  }
-};
-
-// ===============================
-// JOYSTICK KARAKTER - PERBAIKAN
+// JOYSTICK
 // ===============================
 
 const joystickElement = $("joystick");
@@ -832,7 +694,6 @@ const knob = $("joystickKnob");
 
 function resetJoystick() {
   joystickPointer = null;
-
   joystick.x = 0;
   joystick.y = 0;
 
@@ -878,7 +739,6 @@ if (joystickElement) {
     e.stopPropagation();
 
     joystickPointer = e.pointerId;
-
     joystickElement.setPointerCapture(e.pointerId);
 
     moveJoystick(e);
@@ -902,51 +762,173 @@ if (joystickElement) {
 }
 
 // ===============================
-// GERAK KARAKTER
+// TAMPILAN KONTROL
 // ===============================
 
-function updateOnFoot(delta) {
-  let forward =
-    (keys["KeyW"] || keys["ArrowUp"] ? 1 : 0) -
-    (keys["KeyS"] || keys["ArrowDown"] ? 1 : 0) -
-    joystick.y;
+function updateControlVisibility() {
+  const driving = Boolean(currentVehicle);
 
-  let sideways =
-    (keys["KeyD"] || keys["ArrowRight"] ? 1 : 0) -
-    (keys["KeyA"] || keys["ArrowLeft"] ? 1 : 0) +
-    joystick.x;
+  const drive = $("driveControls");
+  const stick = $("joystick");
+  const run = $("runButton");
+  const jump = $("jumpButton");
+  const interact = $("interactButton");
 
-  const length = Math.hypot(forward, sideways);
+  if (drive) drive.style.display = driving ? "grid" : "none";
+  if (stick) stick.style.display = driving ? "none" : "block";
+  if (run) run.style.display = driving ? "none" : "block";
+  if (jump) jump.style.display = driving ? "none" : "block";
 
-  if (length > 1) {
-    forward /= length;
-    sideways /= length;
+  if (interact) {
+    interact.textContent = driving
+      ? "KELUAR MOBIL"
+      : "MASUK MOBIL";
   }
 
-  const moving = length > 0.1;
-  const speed = running ? 9 : 5;
+  if (driving) resetJoystick();
+}
 
-  const forwardX = -Math.sin(cameraYaw);
-  const forwardZ = -Math.cos(cameraYaw);
+// ===============================
+// MULAI DUNIA
+// ===============================
 
-  const rightX = Math.cos(cameraYaw);
-  const rightZ = -Math.sin(cameraYaw);
+function startWorld() {
+  if (inWorld) return;
 
-  const moveX = rightX * sideways + forwardX * forward;
-  const moveZ = rightZ * sideways + forwardZ * forward;
+  inWorld = true;
+  showScreen(game);
 
-  if (moving) {
-    me.group.position.x += moveX * speed * delta;
-    me.group.position.z += moveZ * speed * delta;
+  scene = new THREE.Scene();
 
-    rotation = Math.atan2(-moveX, -moveZ);
-    me.group.rotation.y = rotation;
+  camera = new THREE.PerspectiveCamera(
+    65,
+    window.innerWidth / window.innerHeight,
+    0.1,
+    400
+  );
+
+  renderer = new THREE.WebGLRenderer({
+    antialias: false,
+    powerPreference: "high-performance"
+  });
+
+  renderer.setPixelRatio(
+    Math.min(window.devicePixelRatio || 1, 1.5)
+  );
+
+  renderer.setSize(window.innerWidth, window.innerHeight);
+
+  game.appendChild(renderer.domElement);
+
+  setupCameraControls();
+  createJumpButton();
+  createDriveControls();
+
+  clock = new THREE.Clock();
+
+  createCity();
+
+  me = createCharacter(0xffad54);
+  scene.add(me.group);
+  me.group.position.set(0, 0, 5);
+
+  cameraYaw = 0;
+  cameraPitch = 0.35;
+  rotation = 0;
+
+  camera.position.set(0, 5, 11);
+
+  syncVehicles();
+  syncCharacters();
+
+  updateControlVisibility();
+
+  animate();
+}
+
+// ===============================
+// MASUK DAN KELUAR MOBIL
+// ===============================
+
+function findNearestVehicle() {
+  let nearest = null;
+  let nearestDistance = 6;
+
+  for (const id of Object.keys(vehiclesData)) {
+    const vehicle = vehiclesData[id];
+
+    if (vehicle.occupied) continue;
+
+    const distance = Math.hypot(
+      me.group.position.x - vehicle.x,
+      me.group.position.z - vehicle.z
+    );
+
+    if (distance < nearestDistance) {
+      nearest = id;
+      nearestDistance = distance;
+    }
   }
 
-  if (jumpRequested && grounded) {
-    verticalVelocity = 7;
-    grounded = false;
+  return nearest;
+}
+
+function enterVehicle() {
+  const nearest = findNearestVehicle();
+
+  if (!nearest) {
+    setStatus("Dekati mobil yang kosong terlebih dahulu.");
+    return;
   }
 
-  jumpRequested = false;
+  socket.emit("enterVehicle", nearest, result => {
+    if (!result || !result.ok) {
+      setStatus(result?.error || "Tidak bisa masuk mobil.");
+      return;
+    }
 
+    currentVehicle = nearest;
+    carSpeed = 0;
+    me.group.visible = false;
+
+    vehiclesData[nearest] = result.vehicle;
+
+    syncVehicles();
+    updateControlVisibility();
+
+    setStatus("Berhasil masuk mobil!");
+  });
+}
+
+function leaveVehicle() {
+  socket.emit("leaveVehicle", result => {
+    if (!result || !result.ok) {
+      setStatus("Tidak bisa keluar dari mobil.");
+      return;
+    }
+
+    currentVehicle = null;
+    carSpeed = 0;
+
+    me.group.position.set(
+      result.x,
+      result.y,
+      result.z
+    );
+
+    me.group.visible = true;
+
+    driveKeys.left = false;
+    driveKeys.right = false;
+    driveKeys.gas = false;
+    driveKeys.brake = false;
+
+    updateControlVisibility();
+    setStatus("Kamu keluar dari mobil.");
+  });
+}
+
+$("interactButton").addEventListener("click", () => {
+  if (!socket || !socket.connected) return;
+
+  if (cu
