@@ -1,7 +1,18 @@
-import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+import { io } from "https://cdn.socket.io/4.8.1/socket.io.esm.min.js";
 
-console.log("THREE JS BERHASIL:", THREE.REVISION);
+const socket = io(window.SERVER_URL, {
+  transports: ["websocket", "polling"]
+});
+
+socket.on("connect", () => {
+  alert("SERVER TERHUBUNG!");
+  console.log("Socket ID:", socket.id);
+});
+
+socket.on("connect_error", (error) => {
+  alert("KONEKSI GAGAL: " + error.message);
+});
 
 document.getElementById("createRoom").addEventListener("click", () => {
-  alert("THREE.JS BERHASIL DIMUAT!");
+  alert("TOMBOL BERFUNGSI!");
 });
