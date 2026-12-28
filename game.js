@@ -1,4 +1,5 @@
 window.onerror = function(message, source, line, column) {
+  alert("GAME.JS BERHASIL DIMUAT");
   alert(
     "ERROR GAME:\n" +
     message +
