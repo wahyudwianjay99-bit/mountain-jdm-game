@@ -279,3 +279,67 @@ window.addEventListener("resize", () => {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
+// ===== MOBILE JOYSTICK =====
+
+const joystick = document.getElementById("joystick");
+const knob = document.getElementById("joystickKnob");
+
+let joystickActive = false;
+let joystickX = 0;
+let joystickY = 0;
+
+if (joystick && knob) {
+  joystick.addEventListener("pointerdown", e => {
+    joystickActive = true;
+    joystick.setPointerCapture(e.pointerId);
+    moveJoystick(e);
+  });
+
+  joystick.addEventListener("pointermove", e => {
+    if (joystickActive) moveJoystick(e);
+  });
+
+  function moveJoystick(e) {
+    const rect = joystick.getBoundingClientRect();
+
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+
+    let dx = e.clientX - centerX;
+    let dy = e.clientY - centerY;
+
+    const max = rect.width * 0.32;
+    const distance = Math.hypot(dx, dy);
+
+    if (distance > max) {
+      dx = dx / distance * max;
+      dy = dy / distance * max;
+    }
+
+    joystickX = dx / max;
+    joystickY = dy / max;
+
+    knob.style.transform = `translate(${dx}px, ${dy}px)`;
+
+    movement.forward = joystickY < -0.2;
+    movement.backward = joystickY > 0.2;
+    movement.left = joystickX < -0.2;
+    movement.right = joystickX > 0.2;
+  }
+
+  function resetJoystick() {
+    joystickActive = false;
+    joystickX = 0;
+    joystickY = 0;
+
+    knob.style.transform = "translate(0px, 0px)";
+
+    movement.forward = false;
+    movement.backward = false;
+    movement.left = false;
+    movement.right = false;
+  }
+
+  joystick.addEventListener("pointerup", resetJoystick);
+  joystick.addEventListener("pointercancel", resetJoystick);
+}
