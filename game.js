@@ -4,15 +4,31 @@ const socket = io(window.SERVER_URL, {
   transports: ["websocket", "polling"]
 });
 
+const status = document.getElementById("menuStatus");
+
 socket.on("connect", () => {
-  alert("SERVER TERHUBUNG!");
-  console.log("Socket ID:", socket.id);
+  status.textContent = "Server terhubung!";
 });
 
-socket.on("connect_error", (error) => {
-  alert("KONEKSI GAGAL: " + error.message);
+socket.on("connect_error", (err) => {
+  status.textContent = "Error: " + err.message;
 });
 
 document.getElementById("createRoom").addEventListener("click", () => {
-  alert("TOMBOL BERFUNGSI!");
+  const name = document.getElementById("playerName").value || "Player";
+
+  status.textContent = "Membuat dunia...";
+
+  socket.emit("createRoom", {
+    name,
+    color: "#ff4444"
+  }, (result) => {
+    console.log("HASIL CREATE ROOM:", result);
+
+    if (result?.ok) {
+      status.textContent = "Dunia berhasil dibuat! Kode: " + result.code;
+    } else {
+      status.textContent = "Gagal membuat dunia: " + JSON.stringify(result);
+    }
+  });
 });
