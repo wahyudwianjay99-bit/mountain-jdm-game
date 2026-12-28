@@ -279,67 +279,77 @@ window.addEventListener("resize", () => {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
-// ===== MOBILE JOYSTICK =====
+// ===== JOYSTICK ANTI MACET =====
 
 const joystick = document.getElementById("joystick");
 const knob = document.getElementById("joystickKnob");
 
-let joystickActive = false;
-let joystickX = 0;
-let joystickY = 0;
+let joyPointer = null;
+
+function resetJoy() {
+  joyPointer = null;
+
+  if (knob) {
+    knob.style.transform = "translate3d(0px,0px,0px)";
+  }
+
+  movement.forward = false;
+  movement.backward = false;
+  movement.left = false;
+  movement.right = false;
+}
+
+function moveJoy(e) {
+  if (!joystick || !knob) return;
+
+  const rect = joystick.getBoundingClientRect();
+  const max = Math.min(rect.width, rect.height) * 0.32;
+
+  let dx = e.clientX - (rect.left + rect.width / 2);
+  let dy = e.clientY - (rect.top + rect.height / 2);
+
+  const distance = Math.hypot(dx, dy);
+
+  if (distance > max) {
+    dx = dx / distance * max;
+    dy = dy / distance * max;
+  }
+
+  const x = dx / max;
+  const y = dy / max;
+
+  knob.style.transform = `translate3d(${dx}px,${dy}px,0)`;
+
+  movement.forward = y < -0.2;
+  movement.backward = y > 0.2;
+  movement.left = x < -0.2;
+  movement.right = x > 0.2;
+}
 
 if (joystick && knob) {
+  joystick.style.touchAction = "none";
+
   joystick.addEventListener("pointerdown", e => {
-    joystickActive = true;
+    if (joyPointer !== null) return;
+
+    joyPointer = e.pointerId;
     joystick.setPointerCapture(e.pointerId);
-    moveJoystick(e);
+    moveJoy(e);
   });
 
   joystick.addEventListener("pointermove", e => {
-    if (joystickActive) moveJoystick(e);
+    if (e.pointerId === joyPointer) moveJoy(e);
   });
 
-  function moveJoystick(e) {
-    const rect = joystick.getBoundingClientRect();
+  joystick.addEventListener("pointerup", e => {
+    if (e.pointerId === joyPointer) resetJoy();
+  });
 
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
-
-    let dx = e.clientX - centerX;
-    let dy = e.clientY - centerY;
-
-    const max = rect.width * 0.32;
-    const distance = Math.hypot(dx, dy);
-
-    if (distance > max) {
-      dx = dx / distance * max;
-      dy = dy / distance * max;
-    }
-
-    joystickX = dx / max;
-    joystickY = dy / max;
-
-    knob.style.transform = `translate(${dx}px, ${dy}px)`;
-
-    movement.forward = joystickY < -0.2;
-    movement.backward = joystickY > 0.2;
-    movement.left = joystickX < -0.2;
-    movement.right = joystickX > 0.2;
-  }
-
-  function resetJoystick() {
-    joystickActive = false;
-    joystickX = 0;
-    joystickY = 0;
-
-    knob.style.transform = "translate(0px, 0px)";
-
-    movement.forward = false;
-    movement.backward = false;
-    movement.left = false;
-    movement.right = false;
-  }
-
-  joystick.addEventListener("pointerup", resetJoystick);
-  joystick.addEventListener("pointercancel", resetJoystick);
+  joystick.addEventListener("pointercancel", resetJoy);
+  joystick.addEventListener("lostpointercapture", resetJoy);
 }
+
+window.addEventListener("blur", resetJoy);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) resetJoy();
+});
