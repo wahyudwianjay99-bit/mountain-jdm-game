@@ -12,14 +12,27 @@ let socket;
 let roomCode = "";
 let myId = "";
 let players = {};
+let vehiclesData = {};
 let characters = {};
+let cars = {};
+
 let scene, camera, renderer, clock;
 let me;
+
 let running = false;
 let inWorld = false;
+let currentVehicle = null;
+let carSpeed = 0;
 
 const keys = {};
 const joystick = { x: 0, y: 0 };
+
+const driveKeys = {
+  left: false,
+  right: false,
+  gas: false,
+  brake: false
+};
 
 let rotation = 0;
 let cameraYaw = 0;
@@ -32,6 +45,8 @@ let jumpRequested = false;
 let cameraPointer = null;
 let lastPointerX = 0;
 let lastPointerY = 0;
+
+let networkTimer = 0;
 
 const SERVER = window.SERVER_URL;
 
@@ -67,20 +82,25 @@ function connectServer() {
 
     socket.on("roomUpdate", data => {
       players = data.players || {};
+      vehiclesData = data.vehicles || {};
+
       updateLobby();
       syncCharacters();
+      syncVehicles();
     });
 
     socket.on("worldUpdate", data => {
       if (!data || data.id === myId) return;
 
-      if (!players[data.id]) {
-        players[data.id] = data;
-      } else {
-        Object.assign(players[data.id], data);
-      }
-
+      players[data.id] = data;
       syncCharacters();
+    });
+
+    socket.on("vehicleUpdate", data => {
+      if (!data) return;
+
+      vehiclesData[data.id] = data;
+      syncVehicles();
     });
 
     socket.on("disconnect", () => {
@@ -166,6 +186,8 @@ $("leaveLobby").onclick = () => {
 
   roomCode = "";
   players = {};
+  vehiclesData = {};
+
   showScreen(menu);
 };
 
@@ -193,6 +215,7 @@ function box(parent, x, y, z, sx, sy, sz, color) {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   parent.add(mesh);
+
   return mesh;
 }
 
@@ -200,8 +223,7 @@ function createCity() {
   scene.background = new THREE.Color(0x91d5f5);
   scene.fog = new THREE.Fog(0x91d5f5, 65, 190);
 
-  const sun = new THREE.HemisphereLight(0xffffff, 0x78966a, 2);
-  scene.add(sun);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x78966a, 2));
 
   const light = new THREE.DirectionalLight(0xffffff, 2);
   light.position.set(30, 60, 20);
@@ -224,7 +246,6 @@ function createCity() {
   box(scene, -10, 0.08, 0, 3, 0.2, 220, 0xbababa);
   box(scene, 10, 0.08, 0, 3, 0.2, 220, 0xbababa);
 
-  // Bangunan
   const colors = [
     0xffbd69, 0xe77b72, 0x8ac7d8,
     0xd7d1b8, 0xb4a4df, 0x91bd85
@@ -234,17 +255,16 @@ function createCity() {
     const side = i % 2 === 0 ? -1 : 1;
     const z = -100 + Math.floor(i / 2) * 11;
     const x = side * (15 + Math.random() * 12);
+
     const width = 7 + Math.random() * 5;
     const height = 7 + Math.random() * 15;
     const depth = 7 + Math.random() * 6;
 
-    const building = box(
+    box(
       scene, x, height / 2, z,
       width, height, depth,
       colors[i % colors.length]
     );
-
-    box(building, 0, 0.5, 0, 0.2, 0.2, 0.2, 0xffffff);
 
     for (let floor = 1; floor < height / 3; floor++) {
       for (let w = -1; w <= 1; w++) {
@@ -281,11 +301,9 @@ function createCity() {
 function createCharacter(color = 0xffad54) {
   const group = new THREE.Group();
 
-  const skin = material(0xffc28d);
-
   const head = new THREE.Mesh(
     new THREE.SphereGeometry(0.32, 12, 10),
-    skin
+    material(0xffc28d)
   );
 
   head.position.y = 1.75;
@@ -316,6 +334,229 @@ function createCharacter(color = 0xffad54) {
     rightArm,
     walkTime: 0
   };
+}
+
+// Model mobil JDM
+function createCar(color = 0xe83c45) {
+  const group = new THREE.Group();
+
+  // Bodi bawah
+  box(group, 0, 0.65, 0, 2, 0.65, 4, color);
+
+  // Kap depan
+  box(group, 0, 0.95, -1.35, 1.9, 0.3, 1.2, color);
+
+  // Kabin
+  box(group, 0, 1.35, 0.35, 1.55, 0.8, 1.9, 0x263747);
+
+  // Atap
+  box(group, 0, 1.78, 0.4, 1.5, 0.12, 1.65, color);
+
+  // Kaca depan
+  box(group, 0, 1.43, -0.62, 1.3, 0.55, 0.08, 0x8ed9ee);
+
+  // Kaca belakang
+  box(group, 0, 1.43, 1.32, 1.3, 0.55, 0.08, 0x8ed9ee);
+
+  // Lampu depan
+  box(group, -0.65, 0.85, -2.02, 0.45, 0.18, 0.06, 0xfff3b0);
+  box(group, 0.65, 0.85, -2.02, 0.45, 0.18, 0.06, 0xfff3b0);
+
+  // Lampu belakang
+  box(group, -0.65, 0.85, 2.02, 0.4, 0.18, 0.06, 0xff2525);
+  box(group, 0.65, 0.85, 2.02, 0.4, 0.18, 0.06, 0xff2525);
+
+  // Roda
+  const wheels = [];
+
+  for (const x of [-1, 1]) {
+    for (const z of [-1.25, 1.25]) {
+      const wheel = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.43, 0.43, 0.28, 12),
+        material(0x171717)
+      );
+
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(x, 0.43, z);
+      group.add(wheel);
+      wheels.push(wheel);
+    }
+  }
+
+  return { group, wheels };
+}
+
+function syncVehicles() {
+  if (!scene || !inWorld) return;
+
+  for (const id of Object.keys(vehiclesData)) {
+    const data = vehiclesData[id];
+
+    if (!cars[id]) {
+      const car = createCar(
+        id === "jdm-1" ? 0xe83c45 : 0x247bd4
+      );
+
+      scene.add(car.group);
+      cars[id] = car;
+    }
+
+    const car = cars[id];
+
+    car.group.position.set(
+      Number(data.x) || 0,
+      0,
+      Number(data.z) || 0
+    );
+
+    car.group.rotation.y = Number(data.rot) || 0;
+  }
+}
+
+function syncCharacters() {
+  if (!scene || !inWorld) return;
+
+  for (const id of Object.keys(players)) {
+    if (id === myId) continue;
+
+    const p = players[id];
+
+    if (!characters[id]) {
+      const character = createCharacter(0x54a8ff);
+      scene.add(character.group);
+      characters[id] = character;
+    }
+
+    const character = characters[id];
+
+    character.group.position.set(
+      Number(p.x) || 0,
+      Number(p.y) || 0,
+      Number(p.z) || 0
+    );
+
+    character.group.rotation.y = Number(p.rot) || 0;
+    character.group.visible = !p.vehicle;
+  }
+
+  for (const id of Object.keys(characters)) {
+    if (!players[id]) {
+      scene.remove(characters[id].group);
+      delete characters[id];
+    }
+  }
+
+  $("onlineCount").textContent =
+    "Online: " + Object.keys(players).length;
+}
+
+function animateCharacter(character, moving, delta) {
+  if (moving) {
+    character.walkTime += delta * 10;
+
+    const swing = Math.sin(character.walkTime) * 0.45;
+
+    character.leftLeg.rotation.x = swing;
+    character.rightLeg.rotation.x = -swing;
+    character.leftArm.rotation.x = -swing;
+    character.rightArm.rotation.x = swing;
+  } else {
+    character.leftLeg.rotation.x = 0;
+    character.rightLeg.rotation.x = 0;
+    character.leftArm.rotation.x = 0;
+    character.rightArm.rotation.x = 0;
+  }
+}
+
+function makeButton(id, label, color) {
+  const button = document.createElement("button");
+
+  button.id = id;
+  button.textContent = label;
+
+  Object.assign(button.style, {
+    width: "65px",
+    height: "58px",
+    borderRadius: "14px",
+    border: "2px solid white",
+    background: color,
+    color: "white",
+    fontWeight: "bold",
+    fontSize: "13px",
+    touchAction: "none",
+    userSelect: "none"
+  });
+
+  return button;
+}
+
+function createDriveControls() {
+  if ($("driveControls")) return;
+
+  const panel = document.createElement("div");
+  panel.id = "driveControls";
+
+  Object.assign(panel.style, {
+    position: "absolute",
+    right: "14px",
+    bottom: "22px",
+    display: "none",
+    gridTemplateColumns: "65px 65px",
+    gap: "9px",
+    zIndex: "20"
+  });
+
+  const left = makeButton("carLeft", "◀", "#236ebc");
+  const right = makeButton("carRight", "▶", "#236ebc");
+  const gas = makeButton("carGas", "GAS", "#239c54");
+  const brake = makeButton("carBrake", "REM", "#c73e3e");
+
+  panel.append(left, right, gas, brake);
+  game.appendChild(panel);
+
+  function hold(button, key) {
+    button.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      driveKeys[key] = true;
+      button.setPointerCapture(e.pointerId);
+    });
+
+    function release() {
+      driveKeys[key] = false;
+    }
+
+    button.addEventListener("pointerup", release);
+    button.addEventListener("pointercancel", release);
+    button.addEventListener("lostpointercapture", release);
+  }
+
+  hold(left, "left");
+  hold(right, "right");
+  hold(gas, "gas");
+  hold(brake, "brake");
+}
+
+function createJumpButton() {
+  if ($("jumpButton")) return;
+
+  const button = makeButton("jumpButton", "LOMPAT", "#279bdf");
+
+  Object.assign(button.style, {
+    position: "absolute",
+    right: "125px",
+    bottom: "30px",
+    width: "75px",
+    height: "75px",
+    borderRadius: "50%",
+    zIndex: "10"
+  });
+
+  game.appendChild(button);
+
+  button.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    jumpRequested = true;
+  });
 }
 
 function setupCameraControls() {
@@ -359,35 +600,17 @@ function setupCameraControls() {
   renderer.domElement.addEventListener("pointercancel", stopCameraDrag);
 }
 
-function createJumpButton() {
-  if ($("jumpButton")) return;
+function updateControlVisibility() {
+  const driving = Boolean(currentVehicle);
 
-  const jumpButton = document.createElement("button");
-  jumpButton.id = "jumpButton";
-  jumpButton.textContent = "LOMPAT";
+  $("driveControls").style.display = driving ? "grid" : "none";
+  $("joystick").style.display = driving ? "none" : "block";
+  $("runButton").style.display = driving ? "none" : "block";
+  $("jumpButton").style.display = driving ? "none" : "block";
 
-  Object.assign(jumpButton.style, {
-    position: "absolute",
-    right: "125px",
-    bottom: "30px",
-    width: "75px",
-    height: "75px",
-    borderRadius: "50%",
-    background: "#279bdf",
-    color: "white",
-    border: "2px solid white",
-    zIndex: "10",
-    fontSize: "11px",
-    fontWeight: "bold",
-    touchAction: "none"
-  });
-
-  game.appendChild(jumpButton);
-
-  jumpButton.addEventListener("pointerdown", e => {
-    e.preventDefault();
-    jumpRequested = true;
-  });
+  $("interactButton").textContent = driving
+    ? "KELUAR MOBIL"
+    : "MASUK MOBIL";
 }
 
 function startWorld() {
@@ -417,6 +640,7 @@ function startWorld() {
 
   setupCameraControls();
   createJumpButton();
+  createDriveControls();
 
   clock = new THREE.Clock();
 
@@ -433,95 +657,120 @@ function startWorld() {
 
   camera.position.set(0, 5, 11);
 
+  syncVehicles();
   syncCharacters();
+
+  updateControlVisibility();
 
   animate();
 }
 
-function syncCharacters() {
-  if (!scene || !inWorld) return;
+function findNearestVehicle() {
+  let nearest = null;
+  let nearestDistance = 5;
 
-  for (const id of Object.keys(players)) {
-    if (id === myId) continue;
+  for (const id of Object.keys(vehiclesData)) {
+    const vehicle = vehiclesData[id];
 
-    const p = players[id];
+    if (vehicle.occupied) continue;
 
-    if (!characters[id]) {
-      const character = createCharacter(0x54a8ff);
-      scene.add(character.group);
-      characters[id] = character;
-    }
-
-    const character = characters[id];
-
-    character.group.position.set(
-      Number(p.x) || 0,
-      Number(p.y) || 0,
-      Number(p.z) || 0
+    const distance = Math.hypot(
+      me.group.position.x - vehicle.x,
+      me.group.position.z - vehicle.z
     );
 
-    character.group.rotation.y = Number(p.rot) || 0;
-  }
-
-  for (const id of Object.keys(characters)) {
-    if (!players[id]) {
-      scene.remove(characters[id].group);
-      delete characters[id];
+    if (distance < nearestDistance) {
+      nearest = id;
+      nearestDistance = distance;
     }
   }
 
-  $("onlineCount").textContent =
-    "Online: " + Object.keys(players).length;
+  return nearest;
 }
 
-function animateCharacter(character, moving, delta) {
-  if (moving) {
-    character.walkTime += delta * 10;
+function enterVehicle() {
+  const nearest = findNearestVehicle();
 
-    const swing = Math.sin(character.walkTime) * 0.45;
-
-    character.leftLeg.rotation.x = swing;
-    character.rightLeg.rotation.x = -swing;
-    character.leftArm.rotation.x = -swing;
-    character.rightArm.rotation.x = swing;
-  } else {
-    character.leftLeg.rotation.x = 0;
-    character.rightLeg.rotation.x = 0;
-    character.leftArm.rotation.x = 0;
-    character.rightArm.rotation.x = 0;
+  if (!nearest) {
+    setStatus("Dekati mobil yang kosong terlebih dahulu.");
+    return;
   }
+
+  socket.emit("enterVehicle", nearest, result => {
+    if (!result?.ok) {
+      setStatus(result?.error || "Tidak bisa masuk mobil.");
+      return;
+    }
+
+    currentVehicle = nearest;
+    carSpeed = 0;
+
+    me.group.visible = false;
+
+    vehiclesData[nearest] = result.vehicle;
+
+    syncVehicles();
+    updateControlVisibility();
+    setStatus("Berhasil masuk mobil!");
+  });
 }
 
-function animate() {
-  if (!inWorld) return;
+function leaveVehicle() {
+  socket.emit("leaveVehicle", result => {
+    if (!result?.ok) return;
 
-  requestAnimationFrame(animate);
+    currentVehicle = null;
+    carSpeed = 0;
 
-  const delta = Math.min(clock.getDelta(), 0.05);
+    me.group.position.set(
+      result.x,
+      result.y,
+      result.z
+    );
 
-  // Gerakan maju dan mundur
+    me.group.visible = true;
+
+    driveKeys.left = false;
+    driveKeys.right = false;
+    driveKeys.gas = false;
+    driveKeys.brake = false;
+
+    updateControlVisibility();
+    setStatus("Kamu keluar dari mobil.");
+  });
+}
+
+$("interactButton").onclick = () => {
+  if (!socket?.connected) return;
+
+  if (currentVehicle) {
+    leaveVehicle();
+  } else {
+    enterVehicle();
+  }
+};
+
+function updateOnFoot(delta) {
   let forward =
     (keys["KeyW"] || keys["ArrowUp"] ? 1 : 0) -
     (keys["KeyS"] || keys["ArrowDown"] ? 1 : 0) -
     joystick.y;
 
-  // Gerakan kiri dan kanan
   let sideways =
     (keys["KeyD"] || keys["ArrowRight"] ? 1 : 0) -
     (keys["KeyA"] || keys["ArrowLeft"] ? 1 : 0) +
     joystick.x;
 
-  const inputLength = Math.hypot(forward, sideways);
+  const length = Math.hypot(forward, sideways);
 
-  if (inputLength > 1) {
-    forward /= inputLength;
-    sideways /= inputLength;
+  if (length > 1) {
+    forward /= length;
+    sideways /= length;
   }
 
-  const moving = inputLength > 0.1;
+  const moving = length > 0.1;
   const speed = running ? 9 : 5;
 
-  // Arah gerakan mengikuti kamera
   const forwardX = -Math.sin(cameraYaw);
   const forwardZ = -Math.cos(cameraYaw);
 
@@ -539,7 +788,6 @@ function animate() {
     me.group.rotation.y = rotation;
   }
 
-  // Lompat
   if (jumpRequested && grounded) {
     verticalVelocity = 7;
     grounded = false;
@@ -558,35 +806,107 @@ function animate() {
 
   animateCharacter(me, moving, delta);
 
-  // Kamera mengikuti karakter, tetapi bisa diputar sendiri
-  const distance = 8;
+  return moving;
+}
+
+function updateDriving(delta) {
+  const car = cars[currentVehicle];
+
+  if (!car) return false;
+
+  const vehicle = vehiclesData[currentVehicle];
+
+  if (driveKeys.left) {
+    vehicle.rot += 1.8 * delta;
+  }
+
+  if (driveKeys.right) {
+    vehicle.rot -= 1.8 * delta;
+  }
+
+  if (driveKeys.gas) {
+    carSpeed += 14 * delta;
+  } else if (driveKeys.brake) {
+    if (carSpeed > 0) {
+      carSpeed -= 22 * delta;
+    } else {
+      carSpeed -= 8 * delta;
+    }
+  } else {
+    carSpeed *= Math.pow(0.94, delta * 60);
+  }
+
+  carSpeed = THREE.MathUtils.clamp(carSpeed, -9, 25);
+
+  const forwardX = -Math.sin(vehicle.rot);
+  const forwardZ = -Math.cos(vehicle.rot);
+
+  vehicle.x += forwardX * carSpeed * delta;
+  vehicle.z += forwardZ * carSpeed * delta;
+
+  car.group.position.set(vehicle.x, 0, vehicle.z);
+  car.group.rotation.y = vehicle.rot;
+
+  for (const wheel of car.wheels) {
+    wheel.rotation.x += carSpeed * delta * 0.8;
+  }
+
+  me.group.position.set(vehicle.x, 0, vehicle.z);
+  rotation = vehicle.rot;
+
+  return Math.abs(carSpeed) > 0.5;
+}
+
+function animate() {
+  if (!inWorld) return;
+
+  requestAnimationFrame(animate);
+
+  const delta = Math.min(clock.getDelta(), 0.05);
+
+  let moving = false;
+
+  if (currentVehicle) {
+    moving = updateDriving(delta);
+  } else {
+    moving = updateOnFoot(delta);
+  }
+
+  const targetObject = currentVehicle
+    ? cars[currentVehicle].group
+    : me.group;
+
+  const distance = currentVehicle ? 11 : 8;
 
   const cameraPosition = new THREE.Vector3(
-    me.group.position.x + Math.sin(cameraYaw) * distance,
-    me.group.position.y + 2 + cameraPitch * 5,
-    me.group.position.z + Math.cos(cameraYaw) * distance
+    targetObject.position.x + Math.sin(cameraYaw) * distance,
+    targetObject.position.y + 2 + cameraPitch * 5,
+    targetObject.position.z + Math.cos(cameraYaw) * distance
   );
 
   camera.position.lerp(cameraPosition, 0.12);
 
-  const lookTarget = me.group.position.clone();
-  lookTarget.y += 1.3;
+  const look = targetObject.position.clone();
+  look.y += currentVehicle ? 1.2 : 1.3;
 
-  camera.lookAt(lookTarget);
+  camera.lookAt(look);
 
   for (const character of Object.values(characters)) {
     animateCharacter(character, false, delta);
   }
 
-  // Kirim posisi ke pemain lain
-  if (socket?.connected && Math.random() < 0.35) {
+  networkTimer += delta;
+
+  if (socket?.connected && networkTimer >= 0.08) {
+    networkTimer = 0;
+
     socket.emit("worldUpdate", {
       x: me.group.position.x,
       y: me.group.position.y,
       z: me.group.position.z,
       rot: rotation,
       moving,
-      vehicle: null
+      vehicle: currentVehicle
     });
   }
 
@@ -620,110 +940,4 @@ const knob = $("joystickKnob");
 
 let pointerId = null;
 
-joystickElement.style.touchAction = "none";
-
-joystickElement.addEventListener("pointerdown", e => {
-  e.preventDefault();
-
-  pointerId = e.pointerId;
-  joystickElement.setPointerCapture(pointerId);
-
-  moveJoystick(e);
-});
-
-joystickElement.addEventListener("pointermove", e => {
-  if (e.pointerId === pointerId) {
-    moveJoystick(e);
-  }
-});
-
-function moveJoystick(e) {
-  const rect = joystickElement.getBoundingClientRect();
-
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-
-  let dx = (e.clientX - cx) / (rect.width / 2);
-  let dy = (e.clientY - cy) / (rect.height / 2);
-
-  const length = Math.hypot(dx, dy);
-
-  if (length > 1) {
-    dx /= length;
-    dy /= length;
-  }
-
-  joystick.x = dx;
-  joystick.y = dy;
-
-  knob.style.left = (50 + dx * 35) + "%";
-  knob.style.top = (50 + dy * 35) + "%";
-}
-
-function resetJoystick() {
-  pointerId = null;
-  joystick.x = 0;
-  joystick.y = 0;
-
-  knob.style.left = "50%";
-  knob.style.top = "50%";
-}
-
-joystickElement.addEventListener("pointerup", resetJoystick);
-joystickElement.addEventListener("pointercancel", resetJoystick);
-joystickElement.addEventListener("lostpointercapture", resetJoystick);
-
-// Tombol lari
-$("runButton").addEventListener("pointerdown", e => {
-  e.preventDefault();
-  running = true;
-});
-
-$("runButton").addEventListener("pointerup", () => {
-  running = false;
-});
-
-$("runButton").addEventListener("pointercancel", () => {
-  running = false;
-});
-
-$("runButton").addEventListener("lostpointercapture", () => {
-  running = false;
-});
-
-// Keluar dari dunia
-$("exitButton").onclick = () => {
-  inWorld = false;
-  running = false;
-
-  if (renderer) {
-    renderer.dispose();
-    renderer.domElement.remove();
-    renderer = null;
-  }
-
-  if (socket && roomCode) {
-    socket.emit("leaveRoom", roomCode);
-  }
-
-  roomCode = "";
-  players = {};
-  characters = {};
-
-  showScreen(menu);
-};
-
-// Interaksi sementara
-$("interactButton").onclick = () => {
-  // Fitur kendaraan akan ditambahkan berikutnya.
-};
-
-// Ukuran layar
-window.addEventListener("resize", () => {
-  if (!camera || !renderer) return;
-
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
+j
