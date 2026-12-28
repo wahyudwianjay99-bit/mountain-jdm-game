@@ -13,10 +13,6 @@ const lobby = $("lobby");
 const game = $("game");
 const statusText = $("menuStatus");
 
-// ======================================
-// KONEKSI SERVER
-// ======================================
-
 const socket = io(window.SERVER_URL, {
   transports: ["websocket", "polling"],
   reconnection: true
@@ -64,12 +60,20 @@ let punchCooldown = false;
 let lastNetworkUpdate = 0;
 let gameMessageTimer = null;
 
+let gameActions = null;
+let layoutPanel = null;
+let layoutEditing = false;
+let selectedControl = null;
+let layoutDrag = null;
+
 const SPEED = 5;
 const RUN_SPEED = 8;
 const GRAVITY = 18;
 const JUMP_POWER = 7;
 
 const PUNCH_RANGE = 2.8;
+const PUNCH_DURATION = 0.36;
+const LAYOUT_KEY = "mountainCityControlLayout";
 
 // ======================================
 // TAMPILAN
@@ -97,14 +101,12 @@ function showMessage(message) {
 }
 
 // ======================================
-// KONEKSI SOCKET
+// SOCKET
 // ======================================
 
 socket.on("connect", () => {
   myId = socket.id;
-
   statusText.textContent = "Server terhubung!";
-
   console.log("SERVER TERHUBUNG:", myId);
 });
 
@@ -118,7 +120,7 @@ socket.on("disconnect", () => {
 });
 
 // ======================================
-// PEMBARUAN ROOM
+// ROOM UPDATE
 // ======================================
 
 socket.on("roomUpdate", data => {
@@ -131,21 +133,23 @@ socket.on("roomUpdate", data => {
   updateAllRemotePlayers();
   updateAllVehicles();
 
-  // Sinkronisasi pemain sendiri, termasuk HP dan respawn.
   const me = players[myId];
 
   if (me && localPlayer) {
     updateCharacterLabel(localPlayer, me);
 
-    if (!currentVehicle && me.hp > 0) {
-      if (
-        Math.abs(localPlayer.position.x - me.x) > 3 ||
-        Math.abs(localPlayer.position.z - me.z) > 3
-      ) {
-        localPlayer.position.set(me.x, me.y, me.z);
-        jumpVelocity = 0;
-        isJumping = false;
-      }
+    const previousHP = localPlayer.userData.lastHP ?? 100;
+
+    if (previousHP <= 0 && me.hp > 0) {
+      localPlayer.position.set(me.x, me.y, me.z);
+      jumpVelocity = 0;
+      isJumping = false;
+    }
+
+    localPlayer.userData.lastHP = me.hp;
+
+    if (!currentVehicle && me.hp <= 0) {
+      localPlayer.userData.punch = 0;
     }
   }
 });
@@ -158,12 +162,12 @@ socket.on("worldUpdate", data => {
       id: data.id,
       name: "Player",
       color: "#54a8ff",
-      hp: 100
+      hp: 100,
+      slot: "?"
     };
   }
 
   Object.assign(players[data.id], data);
-
   updateRemotePlayer(data.id);
 });
 
@@ -175,19 +179,22 @@ socket.on("vehicleUpdate", data => {
   }
 
   Object.assign(vehicles[data.id], data);
-
   updateVehicleMesh(data.id);
 });
 
 // ======================================
-// EVENT PUKULAN
+// EVENT PUKULAN DARI SERVER
 // ======================================
 
 socket.on("playerDamaged", data => {
   if (!data) return;
 
   if (data.attackerId === myId && localPlayer) {
-    localPlayer.userData.punch = 1;
+    localPlayer.userData.punch = PUNCH_DURATION;
+  }
+
+  if (data.attackerId !== myId && playerMeshes[data.attackerId]) {
+    playerMeshes[data.attackerId].userData.punch = PUNCH_DURATION;
   }
 
   if (data.targetId === myId) {
@@ -195,7 +202,10 @@ socket.on("playerDamaged", data => {
   }
 
   if (data.targetId !== myId && playerMeshes[data.targetId]) {
-    playerMeshes[data.targetId].userData.punch = 1;
+    updateCharacterLabel(
+      playerMeshes[data.targetId],
+      players[data.targetId]
+    );
   }
 });
 
@@ -212,7 +222,7 @@ socket.on("playerRespawned", data => {
 });
 
 // ======================================
-// BUAT DUNIA
+// BUAT ROOM
 // ======================================
 
 $("createRoom").addEventListener("click", () => {
@@ -245,7 +255,7 @@ $("createRoom").addEventListener("click", () => {
 });
 
 // ======================================
-// GABUNG DUNIA
+// JOIN ROOM
 // ======================================
 
 $("joinRoom").addEventListener("click", () => {
@@ -341,24 +351,21 @@ $("enterWorld").addEventListener("click", () => {
 
   try {
     createWorld();
-
     worldStarted = true;
 
     if (!animationStarted) {
       animationStarted = true;
       animate();
     }
-
   } catch (error) {
     console.error("WORLD ERROR:", error);
-
     showScreen(lobby);
     alert("Gagal memuat dunia: " + error.message);
   }
 });
 
 // ======================================
-// MEMBUAT DUNIA 3D
+// MEMBUAT DUNIA
 // ======================================
 
 function createWorld() {
@@ -421,12 +428,15 @@ function createWorld() {
   setupCamera();
   setupRunButton();
   setupGameActions();
+  setupControlSettings();
 
   $("gameInfo").style.zIndex = "5";
   $("controls").style.zIndex = "5";
   $("interaction").style.zIndex = "5";
 
   window.addEventListener("resize", resizeWorld);
+
+  loadControlLayout();
 }
 
 // ======================================
@@ -587,7 +597,7 @@ function createTrees() {
 }
 
 // ======================================
-// LABEL NAMA DAN DARAH
+// LABEL NAMA DAN HP
 // ======================================
 
 function updateCharacterLabel(mesh, data = {}) {
@@ -626,7 +636,7 @@ function updateCharacterLabel(mesh, data = {}) {
 }
 
 // ======================================
-// KARAKTER
+// MEMBUAT KARAKTER
 // ======================================
 
 function makeCharacter(color, data = {}) {
@@ -740,6 +750,7 @@ function makeCharacter(color, data = {}) {
 
     walking: false,
     punch: 0,
+    lastHP: data.hp ?? 100,
 
     targetPosition: new THREE.Vector3(),
     targetRotation: 0
@@ -749,6 +760,10 @@ function makeCharacter(color, data = {}) {
 
   return group;
 }
+
+// ======================================
+// PEMAIN SENDIRI
+// ======================================
 
 function createLocalPlayer() {
   const me = players[myId];
@@ -869,7 +884,6 @@ function makeCar(color) {
 
     wheel.rotation.z = Math.PI / 2;
     wheel.position.set(...pos);
-
     car.add(wheel);
   });
 
@@ -962,6 +976,8 @@ function setupJoystick() {
   }
 
   base.addEventListener("pointerdown", event => {
+    if (layoutEditing) return;
+
     event.preventDefault();
     event.stopPropagation();
 
@@ -992,10 +1008,13 @@ function setupCamera() {
   const canvas = renderer.domElement;
 
   canvas.addEventListener("pointerdown", event => {
+    if (layoutEditing) return;
+
     if (
       event.target.closest("#controls") ||
       event.target.closest("#interaction") ||
-      event.target.closest("#gameActions")
+      event.target.closest("#gameActions") ||
+      event.target.closest("#controlSettings")
     ) return;
 
     if (cameraPointerId !== null) return;
@@ -1044,13 +1063,15 @@ function setupCamera() {
 }
 
 // ======================================
-// LARI
+// TOMBOL LARI
 // ======================================
 
 function setupRunButton() {
   const button = $("runButton");
 
   button.addEventListener("pointerdown", event => {
+    if (layoutEditing) return;
+
     event.preventDefault();
     event.stopPropagation();
     running = true;
@@ -1074,11 +1095,10 @@ function setupRunButton() {
 // ======================================
 
 function setupGameActions() {
-  const actions = document.createElement("div");
+  gameActions = document.createElement("div");
+  gameActions.id = "gameActions";
 
-  actions.id = "gameActions";
-
-  Object.assign(actions.style, {
+  Object.assign(gameActions.style, {
     position: "fixed",
     right: "18px",
     bottom: "25px",
@@ -1086,12 +1106,14 @@ function setupGameActions() {
     flexDirection: "column",
     gap: "12px",
     zIndex: "20",
-    pointerEvents: "auto"
+    pointerEvents: "auto",
+    touchAction: "none"
   });
 
-  function makeButton(text, color) {
+  function makeButton(text, color, id) {
     const button = document.createElement("button");
 
+    button.id = id;
     button.textContent = text;
 
     Object.assign(button.style, {
@@ -1107,18 +1129,27 @@ function setupGameActions() {
       touchAction: "none"
     });
 
-    actions.appendChild(button);
-
+    gameActions.appendChild(button);
     return button;
   }
 
-  const jumpButton = makeButton("LOMPAT", "#1685d8");
-  const punchButton = makeButton("PUKUL", "#dc4141");
+  const jumpButton = makeButton(
+    "LOMPAT",
+    "#1685d8",
+    "jumpButton"
+  );
+
+  const punchButton = makeButton(
+    "PUKUL",
+    "#dc4141",
+    "punchButton"
+  );
 
   jumpButton.addEventListener("pointerdown", event => {
     event.preventDefault();
     event.stopPropagation();
 
+    if (layoutEditing) return;
     if (!localPlayer || currentVehicle || isJumping) return;
 
     isJumping = true;
@@ -1129,10 +1160,11 @@ function setupGameActions() {
     event.preventDefault();
     event.stopPropagation();
 
+    if (layoutEditing) return;
     punchPlayer();
   });
 
-  game.appendChild(actions);
+  game.appendChild(gameActions);
 }
 
 // ======================================
@@ -1142,6 +1174,22 @@ function setupGameActions() {
 function punchPlayer() {
   if (!socket.connected || !localPlayer) return;
   if (currentVehicle || punchCooldown) return;
+
+  punchCooldown = true;
+
+  // Jika sedang diam, arahkan karakter mengikuti arah kamera.
+  if (
+    Math.abs(moveX) < 0.05 &&
+    Math.abs(moveY) < 0.05
+  ) {
+    localPlayer.rotation.y = Math.atan2(
+      -Math.sin(cameraAngle),
+      -Math.cos(cameraAngle)
+    );
+  }
+
+  // Animasi lokal langsung dimulai.
+  localPlayer.userData.punch = PUNCH_DURATION;
 
   let nearestId = null;
   let nearestDistance = PUNCH_RANGE;
@@ -1186,13 +1234,9 @@ function punchPlayer() {
 
   if (!nearestId) {
     showMessage("Tidak ada pemain di depan!");
-    return;
+  } else {
+    socket.emit("punch", nearestId);
   }
-
-  punchCooldown = true;
-  localPlayer.userData.punch = 1;
-
-  socket.emit("punch", nearestId);
 
   setTimeout(() => {
     punchCooldown = false;
@@ -1200,10 +1244,358 @@ function punchPlayer() {
 }
 
 // ======================================
+// PENGATURAN LAYOUT KONTROL
+// ======================================
+
+function setupControlSettings() {
+  const settingsButton = document.createElement("button");
+
+  settingsButton.id = "openControlSettings";
+  settingsButton.textContent = "⚙ KONTROL";
+
+  Object.assign(settingsButton.style, {
+    position: "fixed",
+    top: "12px",
+    right: "12px",
+    zIndex: "40",
+    padding: "10px 14px",
+    border: "1px solid rgba(255,255,255,.5)",
+    borderRadius: "12px",
+    background: "rgba(15,25,40,.9)",
+    color: "white",
+    fontWeight: "bold",
+    fontSize: "12px",
+    touchAction: "manipulation"
+  });
+
+  game.appendChild(settingsButton);
+
+  layoutPanel = document.createElement("div");
+  layoutPanel.id = "controlSettings";
+
+  Object.assign(layoutPanel.style, {
+    position: "fixed",
+    top: "50%",
+    left: "50%",
+    transform: "translate(-50%,-50%)",
+    width: "min(330px,90vw)",
+    padding: "18px",
+    background: "rgba(15,25,40,.97)",
+    color: "white",
+    border: "1px solid rgba(255,255,255,.25)",
+    borderRadius: "16px",
+    zIndex: "100",
+    display: "none",
+    fontFamily: "Arial,sans-serif",
+    boxShadow: "0 10px 35px rgba(0,0,0,.5)"
+  });
+
+  layoutPanel.innerHTML = `
+    <div style="font-size:18px;font-weight:bold;margin-bottom:8px">
+      Pengaturan Kontrol
+    </div>
+
+    <div style="font-size:12px;color:#cbd5e1;margin-bottom:14px">
+      Aktifkan mode edit, lalu geser tombol langsung di layar.
+    </div>
+
+    <button id="editControlLayout" style="
+      width:100%;padding:12px;border:0;border-radius:10px;
+      background:#1685d8;color:white;font-weight:bold;margin-bottom:9px">
+      MULAI ATUR POSISI
+    </button>
+
+    <label style="font-size:13px">Ukuran kontrol</label>
+    <input id="controlScale" type="range" min="0.7" max="1.5" step="0.05" value="1"
+      style="width:100%;margin:10px 0 15px">
+
+    <label style="font-size:13px">Transparansi kontrol</label>
+    <input id="controlOpacity" type="range" min="0.3" max="1" step="0.05" value="1"
+      style="width:100%;margin:10px 0 15px">
+
+    <button id="saveControlLayout" style="
+      width:100%;padding:11px;border:0;border-radius:10px;
+      background:#20a464;color:white;font-weight:bold;margin-bottom:8px">
+      SIMPAN
+    </button>
+
+    <button id="resetControlLayout" style="
+      width:100%;padding:11px;border:0;border-radius:10px;
+      background:#526174;color:white;font-weight:bold;margin-bottom:8px">
+      RESET POSISI
+    </button>
+
+    <button id="closeControlSettings" style="
+      width:100%;padding:11px;border:0;border-radius:10px;
+      background:#dc4141;color:white;font-weight:bold">
+      TUTUP
+    </button>
+  `;
+
+  game.appendChild(layoutPanel);
+
+  settingsButton.addEventListener("click", () => {
+    layoutPanel.style.display = "block";
+    layoutEditing = false;
+    updateEditButton();
+  });
+
+  $("closeControlSettings").addEventListener("click", () => {
+    layoutPanel.style.display = "none";
+    setLayoutEditing(false);
+  });
+
+  $("editControlLayout").addEventListener("click", () => {
+    setLayoutEditing(!layoutEditing);
+  });
+
+  $("saveControlLayout").addEventListener("click", () => {
+    saveControlLayout();
+    showMessage("Layout kontrol tersimpan!");
+  });
+
+  $("resetControlLayout").addEventListener("click", () => {
+    localStorage.removeItem(LAYOUT_KEY);
+    resetControlLayout();
+    showMessage("Layout dikembalikan!");
+  });
+
+  $("controlScale").addEventListener("input", event => {
+    applyControlScale(Number(event.target.value));
+  });
+
+  $("controlOpacity").addEventListener("input", event => {
+    applyControlOpacity(Number(event.target.value));
+  });
+}
+
+function getLayoutElements() {
+  return [
+    $("joystick"),
+    $("runButton"),
+    gameActions,
+    $("interaction")
+  ].filter(Boolean);
+}
+
+function updateEditButton() {
+  const button = $("editControlLayout");
+  if (!button) return;
+
+  button.textContent = layoutEditing
+    ? "SELESAI ATUR POSISI"
+    : "MULAI ATUR POSISI";
+}
+
+function setLayoutEditing(enabled) {
+  layoutEditing = enabled;
+
+  updateEditButton();
+
+  const elements = getLayoutElements();
+
+  elements.forEach(element => {
+    element.style.outline = enabled
+      ? "2px dashed #ffd34e"
+      : "none";
+
+    element.style.cursor = enabled
+      ? "move"
+      : "default";
+
+    element.style.touchAction = enabled
+      ? "none"
+      : "none";
+  });
+
+  if (enabled) {
+    showMessage("Geser kontrol ke posisi yang kamu mau.");
+  } else {
+    moveX = 0;
+    moveY = 0;
+    running = false;
+    joystickPointer = null;
+
+    const knob = $("joystickKnob");
+    if (knob) {
+      knob.style.transform = "translate(-50%, -50%)";
+    }
+  }
+}
+
+function makeDraggable(element) {
+  if (!element || element.dataset.dragReady) return;
+
+  element.dataset.dragReady = "true";
+
+  element.addEventListener("pointerdown", event => {
+    if (!layoutEditing) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    selectedControl = element;
+
+    const rect = element.getBoundingClientRect();
+
+    layoutDrag = {
+      element,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      left: rect.left,
+      top: rect.top
+    };
+
+    element.style.position = "fixed";
+    element.style.left = rect.left + "px";
+    element.style.top = rect.top + "px";
+    element.style.right = "auto";
+    element.style.bottom = "auto";
+
+    try {
+      element.setPointerCapture(event.pointerId);
+    } catch (error) {}
+  });
+
+  element.addEventListener("pointermove", event => {
+    if (!layoutDrag) return;
+    if (layoutDrag.element !== element) return;
+    if (event.pointerId !== layoutDrag.pointerId) return;
+
+    event.preventDefault();
+
+    const dx = event.clientX - layoutDrag.startX;
+    const dy = event.clientY - layoutDrag.startY;
+
+    const maxLeft = window.innerWidth - element.offsetWidth;
+    const maxTop = window.innerHeight - element.offsetHeight;
+
+    const left = THREE.MathUtils.clamp(
+      layoutDrag.left + dx,
+      0,
+      Math.max(0, maxLeft)
+    );
+
+    const top = THREE.MathUtils.clamp(
+      layoutDrag.top + dy,
+      0,
+      Math.max(0, maxTop)
+    );
+
+    element.style.left = left + "px";
+    element.style.top = top + "px";
+  });
+
+  function stopDrag(event) {
+    if (!layoutDrag) return;
+    if (layoutDrag.element !== element) return;
+    if (event.pointerId !== layoutDrag.pointerId) return;
+
+    layoutDrag = null;
+    saveControlLayout();
+  }
+
+  element.addEventListener("pointerup", stopDrag);
+  element.addEventListener("pointercancel", stopDrag);
+}
+
+function attachLayoutDragging() {
+  getLayoutElements().forEach(makeDraggable);
+}
+
+function saveControlLayout() {
+  const data = {};
+
+  getLayoutElements().forEach(element => {
+    const rect = element.getBoundingClientRect();
+
+    data[element.id] = {
+      left: rect.left,
+      top: rect.top
+    };
+  });
+
+  data.scale = Number($("controlScale")?.value || 1);
+  data.opacity = Number($("controlOpacity")?.value || 1);
+
+  localStorage.setItem(LAYOUT_KEY, JSON.stringify(data));
+}
+
+function loadControlLayout() {
+  attachLayoutDragging();
+
+  const saved = localStorage.getItem(LAYOUT_KEY);
+  if (!saved) return;
+
+  try {
+    const data = JSON.parse(saved);
+
+    getLayoutElements().forEach(element => {
+      const position = data[element.id];
+      if (!position) return;
+
+      element.style.position = "fixed";
+      element.style.left = position.left + "px";
+      element.style.top = position.top + "px";
+      element.style.right = "auto";
+      element.style.bottom = "auto";
+    });
+
+    if (data.scale) {
+      $("controlScale").value = data.scale;
+      applyControlScale(data.scale);
+    }
+
+    if (data.opacity) {
+      $("controlOpacity").value = data.opacity;
+      applyControlOpacity(data.opacity);
+    }
+  } catch (error) {
+    console.warn("Layout tidak bisa dimuat:", error);
+  }
+}
+
+function applyControlScale(scale) {
+  getLayoutElements().forEach(element => {
+    element.style.transform = `scale(${scale})`;
+    element.style.transformOrigin = "center";
+  });
+}
+
+function applyControlOpacity(opacity) {
+  getLayoutElements().forEach(element => {
+    element.style.opacity = String(opacity);
+  });
+}
+
+function resetControlLayout() {
+  getLayoutElements().forEach(element => {
+    element.style.position = "";
+    element.style.left = "";
+    element.style.top = "";
+    element.style.right = "";
+    element.style.bottom = "";
+    element.style.transform = "";
+    element.style.transformOrigin = "";
+    element.style.opacity = "1";
+  });
+
+  $("controlScale").value = "1";
+  $("controlOpacity").value = "1";
+
+  applyControlScale(1);
+  applyControlOpacity(1);
+
+  saveControlLayout();
+}
+
+// ======================================
 // INTERAKSI MOBIL
 // ======================================
 
 $("interactButton").addEventListener("click", () => {
+  if (layoutEditing) return;
   if (!socket.connected || !localPlayer) return;
 
   if (currentVehicle) {
@@ -1288,7 +1680,7 @@ $("exitButton").addEventListener("click", () => {
 });
 
 // ======================================
-// TOMBOL INTERAKSI
+// INTERAKSI
 // ======================================
 
 function updateInteraction() {
@@ -1332,10 +1724,9 @@ function updateMovement(delta) {
   const x = moveX;
   const y = -moveY;
 
-  if (
-    Math.abs(x) < 0.05 &&
-    Math.abs(y) < 0.05
-  ) return;
+  const hasInput =
+    Math.abs(x) >= 0.05 ||
+    Math.abs(y) >= 0.05;
 
   const speed = running ? RUN_SPEED : SPEED;
 
@@ -1355,23 +1746,26 @@ function updateMovement(delta) {
 
   direction.addScaledVector(forward, y);
   direction.addScaledVector(right, x);
-  direction.normalize();
 
-  const target = currentVehicle
-    ? vehicleMeshes[currentVehicle]
-    : localPlayer;
+  if (direction.lengthSq() > 0) {
+    direction.normalize();
 
-  if (!target) return;
+    const target = currentVehicle
+      ? vehicleMeshes[currentVehicle]
+      : localPlayer;
 
-  target.position.addScaledVector(
-    direction,
-    speed * delta
-  );
+    if (target) {
+      target.position.addScaledVector(
+        direction,
+        speed * delta
+      );
 
-  target.rotation.y = Math.atan2(
-    direction.x,
-    direction.z
-  );
+      target.rotation.y = Math.atan2(
+        direction.x,
+        direction.z
+      );
+    }
+  }
 }
 
 // ======================================
@@ -1380,7 +1774,6 @@ function updateMovement(delta) {
 
 function updateJump(delta) {
   if (!localPlayer || currentVehicle) return;
-
   if (!isJumping) return;
 
   localPlayer.position.y += jumpVelocity * delta;
@@ -1414,17 +1807,39 @@ function updateCharacterAnimations(delta) {
     data.leftLeg.rotation.x = walk;
     data.rightLeg.rotation.x = -walk;
 
+    // Animasi pukulan maju lalu kembali.
     if (data.punch > 0) {
       data.punch = Math.max(
         0,
-        data.punch - delta * 5
+        data.punch - delta
       );
 
-      data.rightArm.rotation.x = -2.2 * data.punch;
-      data.rightArm.rotation.z = -0.3 * data.punch;
+      const progress =
+        1 - data.punch / PUNCH_DURATION;
+
+      let power;
+
+      if (progress < 0.35) {
+        power = progress / 0.35;
+      } else {
+        power = 1 - (
+          (progress - 0.35) / 0.65
+        );
+      }
+
+      power = THREE.MathUtils.clamp(power, 0, 1);
+
+      // Tangan kanan bergerak ke depan.
+      data.rightArm.rotation.x = 1.45 * power;
+      data.rightArm.rotation.z = -0.12 * power;
+
+      // Sedikit gerakan badan saat memukul.
+      mesh.rotation.z = -0.06 * power;
+
     } else {
       data.rightArm.rotation.x = -walk;
       data.rightArm.rotation.z = 0;
+      mesh.rotation.z = 0;
     }
 
     data.leftArm.rotation.x = -walk;
@@ -1534,7 +1949,7 @@ function updateCamera() {
 }
 
 // ======================================
-// RESIZE LAYAR
+// RESIZE
 // ======================================
 
 function resizeWorld() {
